@@ -207,6 +207,7 @@ public class MediaDataController extends BaseController {
         loadRepliesOfDraftReplies(replyMessageOwners);
 
         loadStickersByEmojiOrName(AndroidUtilities.STICKERS_PLACEHOLDER_PACK_NAME, false, true);
+        loadStickersByEmojiOrName(LegacyEmojiAnimations.PACK, false, true);
         loadEmojiThemes();
         loadRecentAndTopReactions(false);
         loadAvatarConstructor(false);
@@ -1751,7 +1752,8 @@ public class MediaDataController extends BaseController {
                 }
             }
         }
-        return null;
+        // Mercurygram: fall back to our own pack for the big emoji the server dropped.
+        return LegacyEmojiAnimations.legacyDocument(currentAccount, emoji);
     }
 
     public boolean canAddStickerToFavorites() {
