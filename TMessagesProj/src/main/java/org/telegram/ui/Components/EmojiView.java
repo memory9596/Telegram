@@ -357,6 +357,16 @@ public class EmojiView extends FrameLayout implements
     private ArrayList<TLRPC.Document> premiumStickers = new ArrayList<>();
     private ArrayList<TLGen_StickerSetCovered> featuredStickerSets = new ArrayList<>();
 
+    private final HashSet<Long> archivedPlaceholderIds = new HashSet<>();
+    private final HashSet<Long> requestedArchivedSets = new HashSet<>();
+    private final HashSet<Long> archivedPanelSetIds = new HashSet<>();
+    private final LinkedHashSet<Long> archivedMaterializedSetIds = new LinkedHashSet<>();
+    private int archivedAvailableCount;
+    private boolean archivedTabsCheckScheduled;
+    private boolean appendingArchivedStickerTabs;
+    private boolean updatingStickerTabs;
+    private static final int ARCHIVED_STICKER_TAB_BATCH_SIZE = 20;
+
     private ArrayList<TLGen_StickerSetCovered> featuredEmojiSets = new ArrayList<>();
     private ArrayList<Long> keepFeaturedDuplicate = new ArrayList<>();
     private ArrayList<Long> expandedEmojiSets = new ArrayList<>();
@@ -2427,9 +2437,45 @@ public class EmojiView extends FrameLayout implements
                 }
 
                 @Override
+                protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+                    super.onScrollChanged(l, t, oldl, oldt);
+                    scheduleArchivedStickerTabsCheck();
+                }
+
+                @Override
+                protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                    super.onLayout(changed, l, t, r, b);
+                    scheduleArchivedStickerTabsCheck();
+                }
+
+                @Override
+                protected boolean canSwap(int p) {
+                    if (!super.canSwap(p)) {
+                        return false;
+                    }
+                    int index = p - stickersTabOffset;
+                    if (index >= 0 && index < stickerSets.size()) {
+                        TLRPC.TL_messages_stickerSet set = stickerSets.get(index);
+                        if (set != null && set.set != null && archivedPanelSetIds.contains(set.set.id)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+
+                @Override
                 protected void stickerSetPositionChanged(int fromPosition, int toPosition) {
                     int index1 = fromPosition - stickersTabOffset;
                     int index2 = toPosition - stickersTabOffset;
+                    if (index1 < 0 || index2 < 0 || index1 >= stickerSets.size() || index2 >= stickerSets.size()) {
+                        return;
+                    }
+                    TLRPC.TL_messages_stickerSet set1 = stickerSets.get(index1);
+                    TLRPC.TL_messages_stickerSet set2 = stickerSets.get(index2);
+                    if ((set1.set != null && archivedPanelSetIds.contains(set1.set.id))
+                            || (set2.set != null && archivedPanelSetIds.contains(set2.set.id))) {
+                        return;
+                    }
 
                     final MediaDataController mediaDataController = MediaDataController.getInstance(currentAccount);
 
@@ -2444,7 +2490,13 @@ public class EmojiView extends FrameLayout implements
                     });
                     if (frozenStickerSets != null) {
                         frozenStickerSets.clear();
-                        frozenStickerSets.addAll(stickerSets);
+                        for (int a = 0; a < stickerSets.size(); a++) {
+                            TLRPC.TL_messages_stickerSet set = stickerSets.get(a);
+                            if (set != null && set.set != null && archivedPanelSetIds.contains(set.set.id)) {
+                                continue;
+                            }
+                            frozenStickerSets.add(set);
+                        }
                     }
 
                     reloadStickersAdapter();
@@ -2482,7 +2534,11 @@ public class EmojiView extends FrameLayout implements
                     req.masks = false;
                     req.emojis = false;
                     for (int a = hasChatStickers ? 1 : 0; a < stickerSets.size(); a++) {
-                        req.order.add(stickerSets.get(a).set.id);
+                        TLRPC.TL_messages_stickerSet set = stickerSets.get(a);
+                        if (set.set != null && archivedPanelSetIds.contains(set.set.id)) {
+                            continue;
+                        }
+                        req.order.add(set.set.id);
                     }
                     ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> { });
                     NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.stickersDidLoad, MediaDataController.TYPE_IMAGE, true);
@@ -5299,6 +5355,24 @@ public class EmojiView extends FrameLayout implements
                 firstTab = stickersTabOffset;
             }
             stickersTab.onPageScrolled(stickersGridAdapter.getTabForPosition(firstVisibleItem), firstTab);
+            if (!archivedPlaceholderIds.isEmpty()) {
+                int lastVisibleItem = stickersLayoutManager.findLastVisibleItemPosition();
+                int last = lastVisibleItem == RecyclerView.NO_POSITION ? firstVisibleItem : lastVisibleItem;
+                int fromIdx = -1;
+                int toIdx = -1;
+                for (int pos = firstVisibleItem; pos <= last; pos++) {
+                    int idx = stickersGridAdapter.getPackIndexForPosition(pos);
+                    if (idx >= 0) {
+                        if (fromIdx < 0) {
+                            fromIdx = idx;
+                        }
+                        toIdx = idx;
+                    }
+                }
+                for (int i = fromIdx; i >= 0 && i <= toIdx + 1 && i < stickerSets.size(); i++) {
+                    requestArchivedStickerSetIfNeeded(stickerSets.get(i));
+                }
+            }
         } else if (type == Type.GIFS) {
             if (gifGridView.getAdapter() == gifAdapter && gifAdapter.trendingSectionItem >= 0 && gifTrendingTabNum >= 0 && gifRecentTabNum >= 0) {
                 int firstVisibleItem = gifLayoutManager.findFirstVisibleItemPosition();
@@ -5308,6 +5382,221 @@ public class EmojiView extends FrameLayout implements
                 gifTabs.onPageScrolled(firstVisibleItem >= gifAdapter.trendingSectionItem ? gifTrendingTabNum : gifRecentTabNum, 0);
             }
         }
+    }
+
+    private HashSet<Long> collectStickerSetIds() {
+        HashSet<Long> ids = new HashSet<>();
+        for (int a = 0; a < stickerSets.size(); a++) {
+            TLRPC.TL_messages_stickerSet set = stickerSets.get(a);
+            if (set != null && set.set != null) {
+                ids.add(set.set.id);
+            }
+        }
+        return ids;
+    }
+
+    private int countArchivedStickerSetsToShow(MediaDataController mediaDataController) {
+        HashSet<Long> addedSetIds = collectStickerSetIds();
+        ArrayList<TLGen_StickerSetCovered> archived = mediaDataController.getArchivedStickerSets();
+        int count = 0;
+        for (int a = 0, N = archived.size(); a < N; a++) {
+            TLGen_StickerSetCovered covered = archived.get(a);
+            if (covered == null || covered.set == null) {
+                continue;
+            }
+            long id = covered.set.id;
+            if (addedSetIds.contains(id) || mediaDataController.isStickerPackInstalled(id)) {
+                continue;
+            }
+            if (covered.cover != null || !covered.covers.isEmpty()) {
+                count++;
+                continue;
+            }
+            TLRPC.TL_messages_stickerSet full = mediaDataController.getStickerSetById(id);
+            if (full != null && full.set != null && full.documents != null && !full.documents.isEmpty()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private boolean appendArchivedStickerSet(MediaDataController mediaDataController, TLGen_StickerSetCovered covered, HashSet<Long> addedSetIds) {
+        if (covered == null || covered.set == null) {
+            return false;
+        }
+        long id = covered.set.id;
+        if (addedSetIds.contains(id) || mediaDataController.isStickerPackInstalled(id)) {
+            return false;
+        }
+        TLRPC.TL_messages_stickerSet full = mediaDataController.getStickerSetById(id);
+        if (full != null && full.set != null && full.documents != null && !full.documents.isEmpty()) {
+            addedSetIds.add(id);
+            archivedPanelSetIds.add(id);
+            stickerSets.add(full);
+            return true;
+        }
+        TLRPC.TL_messages_stickerSet placeholder = new TLRPC.TL_messages_stickerSet();
+        placeholder.set = covered.set;
+        if (covered.cover != null) {
+            placeholder.documents.add(covered.cover);
+        } else if (!covered.covers.isEmpty()) {
+            placeholder.documents.addAll(covered.covers);
+        }
+        if (placeholder.documents.isEmpty()) {
+            return false;
+        }
+        addedSetIds.add(id);
+        archivedPlaceholderIds.add(id);
+        archivedPanelSetIds.add(id);
+        stickerSets.add(placeholder);
+        return true;
+    }
+
+    private void appendArchivedStickerSets(MediaDataController mediaDataController, int maxCount) {
+        HashSet<Long> addedSetIds = collectStickerSetIds();
+        ArrayList<TLGen_StickerSetCovered> archived = mediaDataController.getArchivedStickerSets();
+        for (int a = 0, N = archived.size(); a < N; a++) {
+            if (archivedPanelSetIds.size() >= maxCount) {
+                break;
+            }
+            TLGen_StickerSetCovered covered = archived.get(a);
+            if (covered == null || covered.set == null) {
+                continue;
+            }
+            long id = covered.set.id;
+            if (appendArchivedStickerSet(mediaDataController, covered, addedSetIds)) {
+                archivedMaterializedSetIds.add(id);
+            }
+        }
+    }
+
+    private void restoreArchivedStickerSets(MediaDataController mediaDataController) {
+        if (archivedMaterializedSetIds.isEmpty()) {
+            return;
+        }
+        ArrayList<TLGen_StickerSetCovered> archived = mediaDataController.getArchivedStickerSets();
+        if (archived.isEmpty()) {
+            return;
+        }
+        HashMap<Long, TLGen_StickerSetCovered> archivedById = new HashMap<>();
+        for (int a = 0, N = archived.size(); a < N; a++) {
+            TLGen_StickerSetCovered covered = archived.get(a);
+            if (covered != null && covered.set != null) {
+                archivedById.put(covered.set.id, covered);
+            }
+        }
+        HashSet<Long> addedSetIds = collectStickerSetIds();
+        ArrayList<Long> materializedIds = new ArrayList<>(archivedMaterializedSetIds);
+        archivedMaterializedSetIds.clear();
+        for (int a = 0; a < materializedIds.size(); a++) {
+            long id = materializedIds.get(a);
+            TLGen_StickerSetCovered covered = archivedById.get(id);
+            if (appendArchivedStickerSet(mediaDataController, covered, addedSetIds)) {
+                archivedMaterializedSetIds.add(id);
+            }
+        }
+    }
+
+    private void addStickerTabView(TLRPC.TL_messages_stickerSet stickerSet) {
+        TLRPC.Document document = null;
+        if (stickerSet.set != null && stickerSet.set.thumb_document_id != 0) {
+            for (int i = 0; i < stickerSet.documents.size(); ++i) {
+                TLRPC.Document d = stickerSet.documents.get(i);
+                if (d != null && stickerSet.set.thumb_document_id == d.id) {
+                    document = d;
+                    break;
+                }
+            }
+        }
+        if (document == null) {
+            document = stickerSet.documents.get(0);
+        }
+        TLObject thumb = FileLoader.getClosestPhotoSizeWithSize(stickerSet.set.thumbs, 90);
+        if (thumb == null || stickerSet.set.gifs) {
+            thumb = document;
+        }
+        stickersTab.addStickerTab(thumb, document, stickerSet).setContentDescription(stickerSet.set.title + ", " + getString(R.string.AccDescrStickerSet));
+    }
+
+    private boolean isStickerTabStripAtEnd() {
+        if (stickersTab == null) {
+            return false;
+        }
+        View content = stickersTab.getChildAt(0);
+        if (content == null) {
+            return false;
+        }
+        int width = stickersTab.getWidth();
+        if (width <= 0) {
+            return false;
+        }
+        if (content.isLayoutRequested() || stickersTab.isLayoutRequested()) {
+            return false;
+        }
+        int contentWidth = content.getWidth();
+        if (contentWidth <= 0 || contentWidth <= width) {
+            return true;
+        }
+        return stickersTab.getScrollX() + width >= contentWidth - AndroidUtilities.dp(32);
+    }
+
+    private void scheduleArchivedStickerTabsCheck() {
+        if (archivedTabsCheckScheduled || stickersTab == null) {
+            return;
+        }
+        archivedTabsCheckScheduled = true;
+        stickersTab.post(() -> {
+            archivedTabsCheckScheduled = false;
+            maybeAppendArchivedStickerTabs();
+        });
+    }
+
+    private void maybeAppendArchivedStickerTabs() {
+        if (updatingStickerTabs || appendingArchivedStickerTabs || stickersTab == null || stickersGridAdapter == null) {
+            return;
+        }
+        if (getVisibility() == GONE || stickersTab.isDragging()) {
+            return;
+        }
+        if (archivedMaterializedSetIds.size() >= archivedAvailableCount) {
+            return;
+        }
+        if (!isStickerTabStripAtEnd()) {
+            return;
+        }
+        final MediaDataController mediaDataController = MediaDataController.getInstance(currentAccount);
+        int target = Math.min(archivedAvailableCount, archivedMaterializedSetIds.size() + ARCHIVED_STICKER_TAB_BATCH_SIZE);
+        int before = stickerSets.size();
+        int added = 0;
+        appendingArchivedStickerTabs = true;
+        try {
+            appendArchivedStickerSets(mediaDataController, target);
+            added = stickerSets.size() - before;
+            if (added > 0) {
+                for (int i = before; i < stickerSets.size(); i++) {
+                    addStickerTabView(stickerSets.get(i));
+                }
+                stickersTab.updateTabStyles();
+                stickersGridAdapter.notifyDataSetChanged();
+            }
+        } finally {
+            appendingArchivedStickerTabs = false;
+        }
+        if (added == 0) {
+            archivedAvailableCount = archivedMaterializedSetIds.size();
+        }
+    }
+
+    private void requestArchivedStickerSetIfNeeded(TLRPC.TL_messages_stickerSet set) {
+        if (set == null || set.set == null) {
+            return;
+        }
+        long id = set.set.id;
+        if (!archivedPlaceholderIds.contains(id) || requestedArchivedSets.contains(id)) {
+            return;
+        }
+        requestedArchivedSets.add(id);
+        MediaDataController.getInstance(currentAccount).getStickerSet(MediaDataController.getInputStickerSet(set.set), null, false, null);
     }
 
     private void saveNewPage() {
@@ -5386,6 +5675,16 @@ public class EmojiView extends FrameLayout implements
         if (stickersTab == null || stickersTab.isDragging()) {
             return;
         }
+        updatingStickerTabs = true;
+        try {
+            updateStickerTabsInternal(updateStickerSets);
+        } finally {
+            updatingStickerTabs = false;
+        }
+        scheduleArchivedStickerTabsCheck();
+    }
+
+    private void updateStickerTabsInternal(boolean updateStickerSets) {
         recentTabNum = -2;
         favTabNum = -2;
         trendingTabNum = -2;
@@ -5518,6 +5817,12 @@ public class EmojiView extends FrameLayout implements
                 }
             }
         }
+        archivedPlaceholderIds.clear();
+        archivedPanelSetIds.clear();
+        mediaDataController.loadArchivedStickerSets();
+        archivedAvailableCount = countArchivedStickerSetsToShow(mediaDataController);
+        restoreArchivedStickerSets(mediaDataController);
+        requestedArchivedSets.retainAll(archivedPlaceholderIds);
         for (int a = 0; a < stickerSets.size(); a++) {
             if (a == groupStickerPackNum) {
                 TLGen_Chat chat = MessagesController.getInstance(currentAccount).getChat(info.id);
@@ -5529,25 +5834,7 @@ public class EmojiView extends FrameLayout implements
                     stickersTab.addStickerTab(chat);
                 }
             } else {
-                TLRPC.TL_messages_stickerSet stickerSet = stickerSets.get(a);
-                TLRPC.Document document = null;
-                if (stickerSet.set != null && stickerSet.set.thumb_document_id != 0) {
-                    for (int i = 0; i < stickerSet.documents.size(); ++i) {
-                        TLRPC.Document d = stickerSet.documents.get(i);
-                        if (d != null && stickerSet.set.thumb_document_id == d.id) {
-                            document = d;
-                            break;
-                        }
-                    }
-                }
-                if (document == null) {
-                    document = stickerSet.documents.get(0);
-                }
-                TLObject thumb = FileLoader.getClosestPhotoSizeWithSize(stickerSet.set.thumbs, 90);
-                if (thumb == null || stickerSet.set.gifs) {
-                    thumb = document;
-                }
-                stickersTab.addStickerTab(thumb, document, stickerSet).setContentDescription(stickerSet.set.title + ", " + getString(R.string.AccDescrStickerSet));
+                addStickerTabView(stickerSets.get(a));
             }
         }
         stickersTab.commitUpdate();
@@ -6016,6 +6303,7 @@ public class EmojiView extends FrameLayout implements
                 .add(NotificationCenter.stickersDidLoad)
                 .add(NotificationCenter.recentDocumentsDidLoad)
                 .add(NotificationCenter.featuredStickersDidLoad)
+                .add(NotificationCenter.archivedStickersDidLoad)
                 .add(NotificationCenter.groupStickersDidLoad)
                 .add(NotificationCenter.currentUserPremiumStatusChanged);
 
@@ -6056,6 +6344,8 @@ public class EmojiView extends FrameLayout implements
                 MediaDataController.getInstance(currentAccount).loadRecents(MediaDataController.TYPE_IMAGE, true, true, false);
                 MediaDataController.getInstance(currentAccount).loadRecents(MediaDataController.TYPE_IMAGE, false, true, false);
                 MediaDataController.getInstance(currentAccount).loadRecents(MediaDataController.TYPE_FAVE, false, true, false);
+            } else {
+                requestedArchivedSets.clear();
             }
             if (chooseStickerActionTracker != null) {
                 chooseStickerActionTracker.checkVisibility();
@@ -6341,6 +6631,12 @@ public class EmojiView extends FrameLayout implements
                 }
             }
             updateStickerTabs(false);
+        } else if (id == NotificationCenter.archivedStickersDidLoad) {
+            if (stickersGridAdapter != null) {
+                updateStickerTabs(false);
+                reloadStickersAdapter();
+                checkPanels();
+            }
         } else if (id == NotificationCenter.featuredEmojiDidLoad) {
             if (emojiAdapter != null) {
                 emojiAdapter.notifyDataSetChanged();
@@ -6366,6 +6662,11 @@ public class EmojiView extends FrameLayout implements
 
             if (info != null && info.stickerset != null && info.stickerset.id == stickerSetId) {
                 updateStickerTabs(false);
+            }
+            if (archivedPlaceholderIds.contains(stickerSetId) && stickerSet != null && stickerSet.documents != null && !stickerSet.documents.isEmpty()) {
+                requestedArchivedSets.remove(stickerSetId);
+                updateStickerTabs(false);
+                reloadStickersAdapter();
             }
             if (toInstall.containsKey(stickerSetId) && args.length >= 2) {
                 long packId = stickerSetId;
@@ -6693,6 +6994,20 @@ public class EmojiView extends FrameLayout implements
                 int idx = stickerSets.indexOf(set);
                 return idx + stickersTabOffset;
             }
+        }
+
+        public int getPackIndexForPosition(int position) {
+            if (position == RecyclerView.NO_POSITION) {
+                return -1;
+            }
+            Object object = cache.get(position);
+            if (object instanceof TLRPC.Document) {
+                object = cacheParents.get(position);
+            }
+            if (object instanceof TLRPC.TL_messages_stickerSet) {
+                return stickerSets.indexOf(object);
+            }
+            return -1;
         }
 
         @SuppressLint("NotifyDataSetChanged")

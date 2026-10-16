@@ -1031,7 +1031,7 @@ public class ScrollSlidingTabStrip extends HorizontalScrollView {
     protected void stickerSetPositionChanged(int fromPosition, int toPosition) {
     }
 
-    private boolean canSwap(int p) {
+    protected boolean canSwap(int p) {
         if (!dragEnabled) {
             return false;
         }
