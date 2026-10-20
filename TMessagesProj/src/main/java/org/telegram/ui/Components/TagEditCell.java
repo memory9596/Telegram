@@ -130,7 +130,9 @@ public class TagEditCell extends LinearLayout {
         editTextCell.addView(clearImageView, LayoutHelper.createFrame(24, 24, Gravity.CENTER_VERTICAL | Gravity.RIGHT, 0, 0, 20, 0));
         ScaleStateListAnimator.apply(clearImageView);
         clearImageView.setOnClickListener(v -> {
-            editText.setText("");
+            if (editText.isEnabled()) {
+                editText.setText("");
+            }
         });
         limitTextView = new AnimatedTextView(context, false, true, false);
         limitTextView.adaptWidth = false;
@@ -206,6 +208,19 @@ public class TagEditCell extends LinearLayout {
         AndroidUtilities.shakeViewSpring(editText, shakeDp = -shakeDp);
         BotWebViewVibrationEffect.APP_ERROR.vibrate();
         return true;
+    }
+
+    public void setEditable(boolean editable) {
+        final EditTextBoldCursor editText = editTextCell.getTextView();
+        editText.setEnabled(editable);
+        editText.setFocusable(editable);
+        editText.setFocusableInTouchMode(editable);
+        if (!editable) {
+            editText.clearFocus();
+        }
+        clearImageView.setEnabled(editable);
+        clearImageView.setFocusable(editable);
+        clearImageView.setVisibility(editable ? View.VISIBLE : View.INVISIBLE);
     }
 
     public void set(TLRPC.User user, String rank, boolean admin, boolean owner, Utilities.Callback<String> onRankEdited) {

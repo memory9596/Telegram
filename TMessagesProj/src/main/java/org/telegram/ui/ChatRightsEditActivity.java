@@ -583,7 +583,7 @@ public class ChatRightsEditActivity extends BaseFragment implements Notification
             }
         });
 
-        if (canEdit || !isChannel && currentChat.creator && UserObject.isUserSelf(currentUser)) {
+        if (canEditAdminRights()) {
             doneButton = simpleActionBar.createDoneButton(done_button, LocaleController.getString(R.string.Save));
         }
 
@@ -1531,7 +1531,7 @@ public class ChatRightsEditActivity extends BaseFragment implements Notification
     }
 
     private void onDonePressed(boolean ask) {
-        if (loading) {
+        if (loading || currentType == TYPE_ADMIN && !canEditAdminRights()) {
             return;
         }
         if (!ChatObject.isChannel(currentChat) && (currentType == TYPE_BANNED || currentType == TYPE_ADMIN && (!isDefaultAdminRights() || rankRow != -1 && currentRank.codePointCount(0, currentRank.length()) <= MAX_RANK_LENGTH) || currentType == TYPE_ADD_BOT && (currentRank != null || !isDefaultAdminRights()))) {
@@ -1708,7 +1708,7 @@ public class ChatRightsEditActivity extends BaseFragment implements Notification
     }
 
     private boolean checkDiscard(boolean invoked) {
-        if (currentType == TYPE_ADD_BOT) {
+        if (currentType == TYPE_ADD_BOT || currentType == TYPE_ADMIN && !canEditAdminRights()) {
             return true;
         }
         boolean changed;
@@ -1731,6 +1731,10 @@ public class ChatRightsEditActivity extends BaseFragment implements Notification
             return false;
         }
         return true;
+    }
+
+    private boolean canEditAdminRights() {
+        return canEdit || !isChannel && currentChat != null && currentChat.creator && UserObject.isUserSelf(currentUser);
     }
 
     private final static int MAX_RANK_LENGTH = 16;
@@ -1847,7 +1851,7 @@ public class ChatRightsEditActivity extends BaseFragment implements Notification
                 return true;
             }
             if (!canEdit) {
-                return false;
+                return type == VIEW_TYPE_USER_CELL && holder.getAdapterPosition() == 0;
             }
             if ((currentType == TYPE_ADMIN || currentType == TYPE_ADD_BOT) && type == VIEW_TYPE_SWITCH_CELL) {
                 int position = holder.getAdapterPosition();
@@ -2340,6 +2344,7 @@ public class ChatRightsEditActivity extends BaseFragment implements Notification
                     cell.set(currentUser, currentRank, currentType == TYPE_ADMIN, false, rank -> {
                         currentRank = rank;
                     });
+                    cell.setEditable(currentType != TYPE_ADMIN || canEditAdminRights());
                     break;
             }
         }
