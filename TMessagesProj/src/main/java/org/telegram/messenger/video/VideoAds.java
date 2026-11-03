@@ -73,6 +73,7 @@ import org.telegram.ui.RevenueSharingAdsInfoBottomSheet;
 import org.telegram.ui.Stories.DarkThemeResourceProvider;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Objects;
 
 public class VideoAds {
@@ -115,6 +116,7 @@ public class VideoAds {
         final int msgId;
         int startDelay, betweenDelay;
         final ArrayList<TLRPC.TL_sponsoredMessage> ads = new ArrayList<>();
+        final HashSet<String> reportedAds = new HashSet<>();
         long loadTime;
         boolean loaded;
 
@@ -192,11 +194,11 @@ public static VideoAds make(
     }
 
     private int requestId;
-    private boolean loading, loaded;
+    private boolean loading, loaded, stopped;
     private void load() {
-        if (loading || loaded) return;
+        if (loading || loaded || stopped) return;
 
-        if (UserConfig.getInstance(currentAccount).isPremium() && MessagesController.getInstance(currentAccount).isSponsoredDisabled()) {
+        if (isSponsoredDisabled()) {
             return;
         }
 
@@ -207,7 +209,8 @@ public static VideoAds make(
         req.flags |= 1;
         req.msg_id = msg_id;
         requestId = ConnectionsManager.getInstance(currentAccount).sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
-            if (!loading) return;
+            if (!loading || stopped) return;
+            requestId = 0;
 
             if (res instanceof TLRPC.TL_messages_sponsoredMessages) {
                 final TLRPC.TL_messages_sponsoredMessages r = (TLRPC.TL_messages_sponsoredMessages) res;
@@ -232,18 +235,24 @@ public static VideoAds make(
         }));
     }
 
+    private boolean isSponsoredDisabled() {
+        return UserConfig.getInstance(currentAccount).isPremium() && MessagesController.getInstance(currentAccount).isSponsoredDisabled();
+    }
+
     private void schedule() {
         AndroidUtilities.cancelRunOnUIThread(showRunnable);
-        if (!loaded || ads.isEmpty()) return;
+        if (stopped || waitingPaused || !loaded || ads.isEmpty() || isSponsoredDisabled()) return;
         final int delay = first ? start_delay : between_delay;
         final long timePassed = System.currentTimeMillis() - lastTime;
-        AndroidUtilities.runOnUIThread(showRunnable, Math.max(0, delay * 1000L - timePassed));
+        // Hidden ads have no bulletin duration to pace a zero/negative between_delay.
+        final long delayMillis = !showEnabled && !first ? Math.max(1000L, delay * 1000L) : delay * 1000L;
+        AndroidUtilities.runOnUIThread(showRunnable, Math.max(0, delayMillis - timePassed));
     }
 
     private long waitingTimeSince;
     private boolean waitingPaused;
     public void setWaitingPaused(boolean paused) {
-        if (waitingPaused == paused) return;
+        if (stopped || waitingPaused == paused) return;
         waitingPaused = paused;
         AndroidUtilities.cancelRunOnUIThread(showRunnable);
         if (paused) {
@@ -265,7 +274,20 @@ public static VideoAds make(
     private float currentMenuTranslationY;
 
     private void show() {
-        if (ads.isEmpty()) return;
+        if (stopped || waitingPaused || ads.isEmpty() || isSponsoredDisabled()) return;
+        if (!showEnabled) {
+            final TLRPC.TL_sponsoredMessage ad = ads.remove(0);
+            // This is the existing exposure endpoint, not proof of an actual view.
+            if (ad != null && ad.random_id != null && ad.random_id.length > 0
+                    && cache.reportedAds.add(Utilities.bytesToHex(ad.random_id))) {
+                logSponsoredShown(ad);
+            }
+            currentBulletinPassedTime = 0;
+            lastTime = System.currentTimeMillis();
+            first = false;
+            schedule();
+            return;
+        }
         final TLRPC.TL_sponsoredMessage ad = ads.get(0);
         final long showTime = System.currentTimeMillis() - currentBulletinPassedTime;
         bulletinShowTime = showTime;
@@ -571,6 +593,9 @@ public static VideoAds make(
     }
 
     public void stop() {
+        if (stopped) return;
+        setWaitingPaused(true);
+        stopped = true;
         if (bulletin != null) {
             currentBulletinPassedTime = System.currentTimeMillis() - bulletinShowTime;
             if (!ads.isEmpty()) {
@@ -597,7 +622,6 @@ public static VideoAds make(
             loading = false;
         }
         AndroidUtilities.cancelRunOnUIThread(showRunnable);
-        setWaitingPaused(true);
     }
 
     public static class AdOptionsDrawable extends Drawable {
@@ -890,4 +914,9 @@ public static VideoAds make(
         }
     }
 
+    private boolean showEnabled = true;
+
+    public void setShowEnabled(boolean enabled) {
+        this.showEnabled = enabled;
+    }
 }
