@@ -15734,14 +15734,15 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             if (sameImage) {
                 newMessageObject.putInDownloadsStore = currentMessageObject.putInDownloadsStore;
             }
-            if (ads == null || newMessageObject == null || currentMessageObject != null && currentMessageObject.getDialogId() != newMessageObject.getDialogId()) {
+            if (ads == null || newMessageObject == null || !isSamePlaybackMessage(currentMessageObject, newMessageObject)) {
                 if (ads != null) {
                     ads.stop();
                     ads = null;
                 }
                 if (newMessageObject != null) {
                     ads = VideoAds.make(newMessageObject.currentAccount, newMessageObject.getDialogId(), newMessageObject.getId(), BulletinFactory.of(containerView, resourcesProvider));
-                    ads.setWaitingPaused(videoPlayer == null || videoPlayer.isPlaying() && videoPlayer.getPlaybackState() == ExoPlayer.STATE_READY);
+                    ads.setShowEnabled(false);
+                    ads.setWaitingPaused(!sameImage || videoPlayer == null || !videoPlayer.isPlaying() || videoPlayer.getPlaybackState() != ExoPlayer.STATE_READY);
                     ads.setPauseOnPopupCallback(() -> {
                         if (ads.isPopupShown()) {
                             ads.videoWasPlaying = videoPlayer == null ? true : videoPlayer.isPlaying();
