@@ -140,6 +140,7 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
     private int reqForumId = 0;
     private String sponsoredQuery;
     private int sponsoredReqId;
+    private int sponsoredSearchId;
     private int lastForumReqId;
     public DialogsSearchAdapterDelegate delegate;
     private int needMessagesSearch;
@@ -1127,6 +1128,7 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
         }
         filterRecent(query);
         if (!TextUtils.equals(sponsoredQuery, query)) {
+            final int searchId = ++sponsoredSearchId;
             sponsoredQuery = query;
             sponsoredPeers.clear();
             if (sponsoredReqId != 0) {
@@ -1139,6 +1141,9 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
                 final TLMethod_contacts_getSponsoredPeers req = new TLMethod_contacts_getSponsoredPeers();
                 req.q = sponsoredQuery = query;
                 sponsoredReqId = ConnectionsManager.getInstance(currentAccount).sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+                    if (searchId != sponsoredSearchId) {
+                        return;
+                    }
                     sponsoredReqId = 0;
                     if (res instanceof TLGen_contacts_SponsoredPeers_sponsoredPeersEmpty) {
                         if (!sponsoredPeers.isEmpty()) {
@@ -1149,7 +1154,14 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
                         final TLGen_contacts_SponsoredPeers_sponsoredPeers r = (TLGen_contacts_SponsoredPeers_sponsoredPeers) res;
                         MessagesController.getInstance(currentAccount).putUsers(r.users, true);
                         MessagesController.getInstance(currentAccount).putChats(r.chats, true);
-                        sponsoredPeers.addAll(r.peers);
+                        if (UserConfig.getInstance(currentAccount).isPremium()) {
+                            sponsoredPeers.addAll(r.peers);
+                        } else {
+                            // Hidden search ads have no adapter rows, so retain view reporting here.
+                            for (int i = 0; i < r.peers.size(); ++i) {
+                                seenSponsoredPeer(r.peers.get(i));
+                            }
+                        }
                         notifyDataSetChanged();
                     }
                 }));
@@ -2505,6 +2517,17 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
             count++;
         }
         return count;
+    }
+
+    public void onPremiumStatusChanged() {
+        if (UserConfig.getInstance(currentAccount).isPremium() || sponsoredPeers.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < sponsoredPeers.size(); ++i) {
+            seenSponsoredPeer(sponsoredPeers.get(i));
+        }
+        sponsoredPeers.clear();
+        notifyDataSetChanged();
     }
 
     public void removeAd(TLGen_SponsoredPeer peer) {

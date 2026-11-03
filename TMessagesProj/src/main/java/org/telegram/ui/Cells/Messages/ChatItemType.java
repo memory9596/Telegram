@@ -58,7 +58,8 @@ public enum ChatItemType {
     /** A new photo of the chat or the user: {@link ChatPhotoActionCell}. */
     ACTION_PHOTO,
     /** A suggested post's agreement: {@link ChatPostApprovalActionCell}. */
-    ACTION_POST_APPROVAL;
+    ACTION_POST_APPROVAL,
+    SPONSORED_PLACEHOLDER;
 
     private static final ChatItemType[] values = values();
 
