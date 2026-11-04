@@ -520,6 +520,11 @@
             android:foregroundServiceType="mediaPlayback"
         />
         <service
+            android:name=".FileDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+        />
+        <service
             android:name=".NotificationsService"
             android:enabled="true"
             android:exported="true"
@@ -638,6 +643,7 @@
         <receiver android:name=".CustomTabsCopyReceiver" android:enabled="true"/>
 
         <receiver android:name=".NotificationDismissReceiver" android:exported="false"/>
+        <receiver android:name=".FileDownloadReceiver" android:exported="false"/>
 
         <receiver android:name=".voip.VoIPActionsReceiver" android:exported="false"/>
 
