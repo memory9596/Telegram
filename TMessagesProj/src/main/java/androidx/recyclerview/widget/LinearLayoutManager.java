@@ -715,9 +715,11 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager implements
             }
         }
         layoutForPredictiveAnimations(recycler, state, startOffset, endOffset);
-        if (!state.isPreLayout()) {
-            mOrientationHelper.onLayoutComplete();
-        } else {
+        // Keep the available-space baseline in sync during predictive pre-layout too.
+        // Otherwise an inset or padding delta can be consumed again by the following layout,
+        // producing a visible corrective shift when a fling settles.
+        mOrientationHelper.onLayoutComplete();
+        if (state.isPreLayout()) {
             mAnchorInfo.reset();
         }
         mLastStackFromEnd = mStackFromEnd;

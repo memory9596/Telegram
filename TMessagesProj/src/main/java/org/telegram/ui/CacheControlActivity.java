@@ -1601,6 +1601,7 @@ public class CacheControlActivity extends BaseFragment implements NotificationCe
             for (int i = 0; i < fileInfos.size(); i++) {
                 fileInfos.get(i).file.delete();
             }
+            org.telegram.messenger.VideoFileCache.invalidateAll();
 
             AndroidUtilities.runOnUIThread(() -> {
                 FileLoader.getInstance(currentAccount).checkCurrentDownloadsFiles();

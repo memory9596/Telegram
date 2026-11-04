@@ -1167,6 +1167,10 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         return getQualities(currentAccount, original, alt_documents, reference, forThumb, true);
     }
     public static ArrayList<Quality> getQualities(int currentAccount, TLRPC.Document original, ArrayList<TLRPC.Document> alt_documents, int reference, boolean forThumb, boolean useFileDatabaseQueue) {
+        return getQualities(currentAccount, original, alt_documents, reference, forThumb, useFileDatabaseQueue, false);
+    }
+
+    public static ArrayList<Quality> getQualities(int currentAccount, TLRPC.Document original, ArrayList<TLRPC.Document> alt_documents, int reference, boolean forThumb, boolean useFileDatabaseQueue, boolean asyncCache) {
         ArrayList<TLRPC.Document> documents = new ArrayList<>();
         if (original != null) {
             documents.add(original);
@@ -1239,7 +1243,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             qualities.addAll(filtered);
 
         for (int i = 0; i < qualities.size(); ++i) {
-            qualities.get(i).updateCached(useFileDatabaseQueue);
+            qualities.get(i).updateCached(useFileDatabaseQueue, asyncCache);
         }
 
         return Quality.group(qualities);
@@ -1249,6 +1253,11 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         if (!(media instanceof TLRPC.TL_messageMediaDocument))
             return new ArrayList<>();
         return getQualities(currentAccount, media.document, media.alt_documents, 0, false, useFileDatabaseQueue);
+    }
+
+    public static ArrayList<Quality> getQualities(int currentAccount, TLRPC.MessageMedia media, boolean useFileDatabaseQueue, boolean asyncCache) {
+        if (!(media instanceof TLRPC.TL_messageMediaDocument)) return new ArrayList<>();
+        return getQualities(currentAccount, media.document, media.alt_documents, 0, false, useFileDatabaseQueue, asyncCache);
     }
 
     public static boolean hasQualities(int currentAccount, TLRPC.MessageMedia media) {
@@ -1612,7 +1621,28 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             return m3u8uri != null && "file".equalsIgnoreCase(m3u8uri.getScheme());
         }
 
+        private Uri remoteUri, remoteManifestUri;
+
         public void updateCached(boolean useFileDatabaseQueue) {
+            updateCached(useFileDatabaseQueue, false);
+        }
+
+        public void updateCached(boolean useFileDatabaseQueue, boolean asyncCache) {
+            if (asyncCache && org.telegram.messenger.VideoFileCache.isUiThread()) {
+                if (remoteUri == null && !isCached()) remoteUri = uri;
+                if (remoteManifestUri == null && !isManifestCached()) remoteManifestUri = m3u8uri;
+                org.telegram.messenger.VideoFileCache.Result video = org.telegram.messenger.VideoFileCache.get(currentAccount, document, null);
+                org.telegram.messenger.VideoFileCache.Result manifest = org.telegram.messenger.VideoFileCache.get(currentAccount, manifestDocument, null);
+                if (video != null) {
+                    Uri updated = video.file == null ? remoteUri : Uri.fromFile(video.file);
+                    if (updated != null && !updated.equals(uri)) { uri = updated; mediaItem = null; }
+                }
+                if (manifest != null) {
+                    Uri updated = manifest.file == null ? remoteManifestUri : Uri.fromFile(manifest.file);
+                    if (updated != null) m3u8uri = updated;
+                }
+                return;
+            }
             if (!isCached() && document != null) {
                 File file = FileLoader.getInstance(currentAccount).getPathToAttach(document, null, false, useFileDatabaseQueue);
                 if (FilePathDatabase.fileExists(file)) {
@@ -1679,10 +1709,12 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             videoUri.document = document;
             videoUri.docId = document.id;
             videoUri.uri = getUri(currentAccount, document, reference);
+            videoUri.remoteUri = videoUri.uri;
             if (manifest != null) {
                 videoUri.manifestDocument = manifest;
                 videoUri.manifestDocId = manifest.id;
                 videoUri.m3u8uri = getUri(currentAccount, manifest, reference);
+                videoUri.remoteManifestUri = videoUri.m3u8uri;
             }
 
             videoUri.codec = codec;

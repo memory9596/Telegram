@@ -17292,6 +17292,7 @@ public class ChatActivity extends BaseFragment implements
             ChatMessageCell messageCell = null;
             if (view instanceof ChatMessageCell) {
                 messageCell = (ChatMessageCell) view;
+                messageCell.setDownloadVisible(bottom > clipTopFinal && top < clipBottomFinal);
             }
             if (bottom <= clipTopFinal || top > clipBottomFinal) {
                 if (messageCell != null) {

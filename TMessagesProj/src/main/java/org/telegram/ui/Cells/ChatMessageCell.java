@@ -337,6 +337,27 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             }
         } else if (id == NotificationCenter.onDownloadingFilesChanged) {
             if (currentMessageObject != null) updateButtonState(false, true, false);
+        } else if (id == NotificationCenter.videoFileCacheUpdated && currentMessageObject != null
+                && currentMessageObject.isVideo() && account == currentAccount && args.length > 0) {
+            long documentId = (Long) args[0];
+            TLRPC.Document document = currentMessageObject.getDocument();
+            boolean matches = document != null && document.id == documentId;
+            if (!matches && currentMessageObject.hasVideoQualities()) {
+                for (VideoPlayer.Quality quality : currentMessageObject.videoQualities) {
+                    for (VideoPlayer.VideoUri uri : quality.uris) {
+                        if (uri.docId == documentId || uri.manifestDocId == documentId) matches = true;
+                    }
+                }
+            }
+            if (matches) {
+                currentMessageObject.updateQualitiesCached(true);
+                TLRPC.Document selected = currentMessageObject.getDownloadDocument();
+                org.telegram.messenger.VideoFileCache.Result result =
+                        org.telegram.messenger.VideoFileCache.localResult(currentAccount, selected, currentMessageObject);
+                if (result != null) currentMessageObject.mediaExists = result.file != null;
+                if (imageReceiversAttachState) fileAttach(true, currentMessageObject);
+                updateButtonState(false, true, false);
+            }
         } else if (id == NotificationCenter.fileLoaded && currentMessageObject != null && currentMessageObject.isVideo()) {
             String fileName = (String) args[0];
             boolean matches = fileName.equals(currentMessageObject.getDownloadFileName());
@@ -542,6 +563,26 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             return;
         }
         currentMessageObject.markPollVotesAsRead();
+    }
+
+    // Download visibility is independent of the blur/render attachment policy.
+    private boolean downloadVisible = true;
+
+    public void setDownloadVisible(boolean visible) {
+        if (downloadVisible == visible) {
+            return;
+        }
+        downloadVisible = visible;
+        updatePhotoLoadingPriority();
+    }
+
+    private void updatePhotoLoadingPriority() {
+        if (photoImage == null) {
+            return;
+        }
+        ImageLocation location = photoImage.getImageLocation();
+        photoImage.setFileLoadingPriority(location != null && location.photo != null && !downloadVisible
+                ? FileLoader.PRIORITY_LOW : FileLoader.PRIORITY_NORMAL);
     }
 
     public void setVisibleOnScreen(boolean visibleOnScreen, float clipTop, float clipBottom) {
@@ -4075,7 +4116,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             // same as the bubble reply: spoilers stay hidden until revealed in the replied message
             SpoilerEffect.addSpoilers(this, compactReplyRow.text, 0, compactReplyRow.text.getWidth(), replySpoilersPool, replySpoilers);
         }
-        animatedEmojiReplyStack = AnimatedEmojiSpan.update(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES, this, false, animatedEmojiReplyStack, drawCompactReply ? compactReplyRow.text : null);
+        if (imageReceiversAttachState) {
+            animatedEmojiReplyStack = AnimatedEmojiSpan.update(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES, this, false, animatedEmojiReplyStack, drawCompactReply ? compactReplyRow.text : null);
+        }
 
         final int rows = (drawCompactForward ? 1 : 0) + (drawCompactReply ? 1 : 0);
         // a name or text below sits a bit closer than media
@@ -5718,6 +5761,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 object.isAnyKindOfSticker()
             );
         } else if (currentMessageObject != null && photoNotSet) {
+            if (currentMessageObject.isVideo()) {
+                return org.telegram.messenger.VideoFileCache.localFile(currentAccount,
+                        currentMessageObject.getDownloadDocument(), currentMessageObject) != null;
+            }
             File cacheFile = FileLoader.getInstance(currentAccount).getPathToMessage(currentMessageObject.messageOwner);
             return cacheFile.exists();
         }
@@ -6022,6 +6069,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             .add(NotificationCenter.userInfoDidLoad)
             .add(NotificationCenter.onDownloadingFilesChanged)
             .add(NotificationCenter.fileLoaded)
+            .add(NotificationCenter.videoFileCacheUpdated)
             .addGlobal(NotificationCenter.startSpoilers)
             .addGlobal(NotificationCenter.stopSpoilers)
             .addGlobal(NotificationCenter.emojiLoaded)
@@ -6206,7 +6254,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 boolean restoredImage = photoImage.onAttachedToWindow();
                 if (usesLocalGifPlayback() && !currentMessageObject.attachPathExists) {
                     // A detached cell does not receive fileLoaded.
-                    File file = FileDownloadTasks.localFile(currentAccount, documentAttach, null);
+                    // A detached cell does not receive fileLoaded; consult shared snapshots instead of scanning.
+                    File file = org.telegram.messenger.VideoFileCache.localFile(currentAccount, documentAttach, currentMessageObject);
                     if (file != null) {
                         currentMessageObject.mediaExists = true;
                         setLocalGifImage(file);
@@ -6273,15 +6322,16 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     }
 
     private void fileAttach(boolean checkUI, final MessageObject messageObject) {
-        if (photoImage != null) {
-            photoImage.setFileLoadingPriority(FileLoader.PRIORITY_NORMAL);
-        }
+        updatePhotoLoadingPriority();
         if (checkUI && messageObject != null && (isRoundVideo || messageObject.isVideo())) {
             checkVideoPlayback(true, null);
         }
         if (messageObject != null && !messageObject.downloadExists()) {
             TLRPC.Document document = messageObject.getPreviewDocument();
-            boolean previewExists = messageObject.isVideo() && FileDownloadTasks.localFile(currentAccount, document, messageObject) != null;
+            org.telegram.messenger.VideoFileCache.Result preview = messageObject.isVideo()
+                    ? org.telegram.messenger.VideoFileCache.localResult(currentAccount, document, messageObject) : null;
+            // An unknown snapshot is not evidence that another download is needed.
+            boolean previewExists = messageObject.isVideo() && (preview == null || preview.file != null);
             int canDownload = document != null && FileLoader.getInstance(currentAccount).isFileDownloadBlocked(FileLoader.getAttachFileName(document))
                     ? 0 : DownloadController.getInstance(currentAccount).canDownloadMediaType(messageObject);
             boolean loadDocumentFromImageReceiver = MessageObject.isStickerDocument(document) || MessageObject.isAnimatedStickerDocument(document, true) || MessageObject.isGifDocument(document) || MessageObject.isRoundVideoDocument(document);
@@ -9861,7 +9911,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                             if (!messageIdChanged && !dataChanged) {
                                 photoImage.setCrossfadeWithOldImage(true);
                             }
-                            final File previewFile = !messageIdChanged ? FileDownloadTasks.localFile(currentAccount, document, messageObject) : null;
+                            final File previewFile = !messageIdChanged ? org.telegram.messenger.VideoFileCache.localFile(currentAccount, document, messageObject) : null;
                             final ImageLocation location = previewFile != null && isCurrentVideoPreview(document, previewFile.getAbsolutePath(), filter)
                                     ? photoImage.getMediaLocation() : ImageLocation.getForDocument(document);
                             photoImage.setImage(location, filter, ImageLocation.getForObject(currentPhotoObject, photoParentObject), currentPhotoFilter, ImageLocation.getForDocument(currentPhotoObjectThumb, document), currentPhotoFilterThumb, currentPhotoObjectThumbStripped, messageObject.getDocument().size, null, messageObject, 0);
@@ -9908,7 +9958,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     } else if (messageObject.type == MessageObject.TYPE_GIF || messageObject.type == MessageObject.TYPE_ROUND_VIDEO) {
                         String fileName = FileLoader.getAttachFileName(messageObject.getDocument());
                         File gifFile = usesLocalGifPlayback() && !messageObject.attachPathExists
-                                ? FileDownloadTasks.localFile(currentAccount, documentAttach, null) : null;
+                                ? org.telegram.messenger.VideoFileCache.localFile(currentAccount, documentAttach, messageObject) : null;
                         if (gifFile != null) {
                             messageObject.mediaExists = true;
                         }
@@ -10821,7 +10871,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             path = message.cachedQuality.uri.getPath();
         } else {
             document = message.getDownloadDocument();
-            File file = FileDownloadTasks.localFile(currentAccount, document, message);
+            File file = org.telegram.messenger.VideoFileCache.localFile(currentAccount, document, message);
             if (file == null || message.shouldEncryptPhotoOrVideo()) return false;
             path = file.getAbsolutePath();
         }

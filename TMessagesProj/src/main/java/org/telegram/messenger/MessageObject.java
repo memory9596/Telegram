@@ -10935,6 +10935,11 @@ public class MessageObject {
     }
 
     public boolean downloadExists() {
+        if (isVideo() && VideoFileCache.isUiThread()) {
+            VideoFileCache.Result result = VideoFileCache.localResult(currentAccount, getDownloadDocument(), this);
+            // Keep the last known state until discovery completes, rather than declaring a miss.
+            return result == null ? mediaExists || attachPathExists : result.file != null;
+        }
         if (isVideo() && hasVideoQualities()) {
             FileLoader loader = FileLoader.getInstance(currentAccount);
             return loader.getPathToAttach(getDownloadDocument()).exists()
@@ -13576,7 +13581,7 @@ public class MessageObject {
                 if (messageOwner == null || messageOwner.media == null || messageOwner.media.document == null || messageOwner.media.alt_documents.isEmpty()) {
                     return videoQualitiesCached = false;
                 }
-                videoQualities = VideoPlayer.getQualities(currentAccount, messageOwner != null ? messageOwner.media : null, useFileDatabaseQueue);
+                videoQualities = VideoPlayer.getQualities(currentAccount, messageOwner.media, useFileDatabaseQueue, VideoFileCache.isUiThread());
                 videoQualitiesCached = videoQualities != null && videoQualities.size() > 1;
                 highestQuality = VideoPlayer.getQualityForPlayer(videoQualities);
                 thumbQuality = VideoPlayer.getQualityForThumb(videoQualities);
@@ -13608,7 +13613,7 @@ public class MessageObject {
         }
         for (VideoPlayer.Quality q : videoQualities) {
             for (VideoPlayer.VideoUri u : q.uris) {
-                u.updateCached(useFileDatabaseQueue);
+                u.updateCached(useFileDatabaseQueue, VideoFileCache.isUiThread());
             }
         }
         highestQuality = VideoPlayer.getQualityForPlayer(videoQualities);
