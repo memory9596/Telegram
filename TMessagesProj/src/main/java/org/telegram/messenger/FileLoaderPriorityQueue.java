@@ -40,24 +40,23 @@ public class FileLoaderPriorityQueue {
         if (operation == null) {
             return;
         }
-        int index = -1;
+        int previousIndex = allOperations.indexOf(operation);
+        allOperations.remove(operation);
+        int index = allOperations.size();
         for (int i = 0; i < allOperations.size(); i++) {
-            if (allOperations.get(i) == operation) {
-                allOperations.remove(i);
-                i--;
-            }
-        }
-        for (int i = 0; i < allOperations.size(); i++) {
-            if (operation.getPriority() > allOperations.get(i).getPriority()) {
+            FileLoadOperation other = allOperations.get(i);
+            int priority = operation.getPriority();
+            int otherPriority = other.getPriority();
+            if (priority > otherPriority || priority == otherPriority &&
+                    (operation.wasStarted() && !other.wasStarted() ||
+                     operation.wasStarted() == other.wasStarted() && previousIndex >= 0 && i >= previousIndex)) {
                 index = i;
                 break;
             }
         }
-        if (index >= 0) {
-            allOperations.add(index, operation);
-        } else {
-            allOperations.add(operation);
-        }
+        // Equal-priority arrivals need not interrupt an incumbent transfer.
+        // Higher priorities still preempt it, and all selections obey the slot limit.
+        allOperations.add(index, operation);
     }
 
     public void cancel(FileLoadOperation operation) {
@@ -92,21 +91,30 @@ public class FileLoaderPriorityQueue {
         int activeCount = 0;
         int lastPriority = 0;
         boolean pauseAllNextOperations = false;
+        FileLoadOperation previousTransfer = null;
         int max = type == TYPE_LARGE ? MessagesController.getInstance(currentAccount).config.largeQueueMaxActiveOperations.get() : MessagesController.getInstance(currentAccount).config.smallQueueMaxActiveOperations.get();
         tmpListOperations.clear();
         // Until the visible story can be shown, other large downloads wait, as they would share its bandwidth.
         FileLoadOperation visibleStory = null;
-        if (type == TYPE_LARGE && !allOperations.isEmpty()) {
-            FileLoadOperation first = allOperations.get(0);
-            if (first.isStory && first.getPriority() >= PRIORITY_VALUE_MAX && !first.preFinished && !first.hasStoryStartData()) {
-                visibleStory = first;
-                workerQueue.cancelRunnable(checkVisibleStoryRunnable);
-                workerQueue.postRunnable(checkVisibleStoryRunnable, 250);
+        if (type == TYPE_LARGE) {
+            for (int i = 0; i < allOperations.size(); i++) {
+                FileLoadOperation first = allOperations.get(i);
+                if (first.requestingReference) continue;
+                if (first.isStory && first.getPriority() >= PRIORITY_VALUE_MAX && !first.preFinished && !first.hasStoryStartData()) {
+                    visibleStory = first;
+                    workerQueue.cancelRunnable(checkVisibleStoryRunnable);
+                    workerQueue.postRunnable(checkVisibleStoryRunnable, 250);
+                }
+                break;
             }
         }
         for (int i = 0; i < allOperations.size(); i++) {
-            FileLoadOperation prevOperation = i > 0 ? allOperations.get(i - 1) : null;
             FileLoadOperation operation = allOperations.get(i);
+            if (operation.requestingReference) {
+                // Keep its priority, but do not reserve a slot or block lower priorities.
+                max++;
+                continue;
+            }
             // On a fast connection the visible story's own thumbnail and video load together.
             if (visibleStory != null && operation != visibleStory && !(operation.parentObject == visibleStory.parentObject && DownloadSpeedEstimator.isFast())) {
                 if (operation.wasStarted()) {
@@ -120,7 +128,7 @@ public class FileLoaderPriorityQueue {
             }
             if (i > 0 && !pauseAllNextOperations) {
                 if (type == TYPE_LARGE) {
-                    if (prevOperation != null && prevOperation.isStory && prevOperation.getPriority() >= PRIORITY_VALUE_MAX && operation.getPriority() <= PRIORITY_VALUE_LOW) {
+                    if (previousTransfer != null && previousTransfer.isStory && previousTransfer.getPriority() >= PRIORITY_VALUE_MAX && operation.getPriority() <= PRIORITY_VALUE_LOW) {
                         pauseAllNextOperations = true;
                     }
                 }
@@ -148,6 +156,7 @@ public class FileLoaderPriorityQueue {
                 }
             }
             lastPriority = operation.getPriority();
+            previousTransfer = operation;
         }
         for (int i = 0; i < tmpListOperations.size(); i++) {
             tmpListOperations.get(i).start();

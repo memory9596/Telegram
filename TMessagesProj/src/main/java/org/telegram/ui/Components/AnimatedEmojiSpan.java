@@ -716,7 +716,7 @@ public class AnimatedEmojiSpan extends ReplacementSpan {
                     }
                 }
                 if (!found) {
-                    d.addView(holder);
+                    d.removeView(holder);
                     prev.remove(documentId);
                     i--;
                 }
