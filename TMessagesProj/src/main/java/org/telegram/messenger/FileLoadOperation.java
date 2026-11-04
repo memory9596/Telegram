@@ -259,7 +259,7 @@ public class FileLoadOperation {
     private byte[] cdnToken;
     private int cdnDatacenterId;
     private boolean reuploadingCdn;
-    protected boolean requestingReference;
+    protected volatile boolean requestingReference;
     private boolean requestedReference;
     private RandomAccessFile fileReadStream;
     private byte[] cdnCheckBytes;
@@ -2323,6 +2323,9 @@ public class FileLoadOperation {
         clearOperation(null, false, false);
         requestingReference = true;
         requestedReference = true;
+        // The refresh uses a generic RPC, not a download connection or queue slot.
+        paused = true;
+        recheckDownloadQueue();
         if (parentObject instanceof MessageObject) {
             MessageObject messageObject = (MessageObject) parentObject;
             if (messageObject.getId() < 0 && messageObject.messageOwner != null && messageObject.messageOwner.media != null && messageObject.messageOwner.media.webpage != null) {
@@ -2334,6 +2337,24 @@ public class FileLoadOperation {
             FileLog.d("debug_loading: " + cacheFileFinal.getName() + " file reference expired ");
         }
         FileRefController.getInstance(currentAccount).requestReference(parentObject, location, this, requestInfo);
+    }
+
+    void onReferenceUpdated() {
+        // Only the queue may grant the operation a new transfer slot.
+        paused = true;
+        requestingReference = false;
+        if (state == stateDownloading) {
+            recheckDownloadQueue();
+        }
+    }
+
+    private void recheckDownloadQueue() {
+        FileLoader fileLoader = FileLoader.getInstance(currentAccount);
+        fileLoader.getFileLoaderQueue().postRunnable(() -> {
+            if (fileLoader.isCurrentLoadOperation(getFileName(), this)) {
+                getQueue().checkLoadingOperations();
+            }
+        });
     }
 
     private long getStreamDownloadOffset() {

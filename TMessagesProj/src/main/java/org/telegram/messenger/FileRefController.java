@@ -424,7 +424,7 @@ public class FileRefController extends BaseController {
         requester.locationKey = locationKey;
 
         int added = 0;
-        ArrayList<Requester> arrayList = locationRequester.get(locationKey);
+        ArrayList<Requester> arrayList = getPendingRequesters(locationRequester, locationKey);
         if (arrayList == null) {
             arrayList = new ArrayList<>();
             locationRequester.put(locationKey, arrayList);
@@ -432,7 +432,7 @@ public class FileRefController extends BaseController {
         }
         arrayList.add(requester);
 
-        arrayList = parentRequester.get(parentKey);
+        arrayList = getPendingRequesters(parentRequester, parentKey);
         if (arrayList == null) {
             arrayList = new ArrayList<>();
             parentRequester.put(parentKey, arrayList);
@@ -464,22 +464,39 @@ public class FileRefController extends BaseController {
         cleanupCache();
         CachedResult cachedResult = getCachedResponse(cacheKey);
         if (cachedResult != null) {
-            if (!onRequestComplete(locationKey, parentKey, cachedResult.response, null,false, true)) {
-                responseCache.remove(locationKey);
-            } else {
+            onRequestComplete(locationKey, parentKey, cachedResult.response, null, false, true);
+            if (!hasPendingRequesters(locationKey, parentKey)) {
                 return;
             }
+            responseCache.remove(cacheKey);
         } else {
             cachedResult = getCachedResponse(parentKey);
             if (cachedResult != null) {
-                if (!onRequestComplete(locationKey, parentKey, cachedResult.response, null, false, true)) {
-                    responseCache.remove(parentKey);
-                } else {
+                onRequestComplete(locationKey, parentKey, cachedResult.response, null, false, true);
+                if (!hasPendingRequesters(locationKey, parentKey)) {
                     return;
                 }
+                responseCache.remove(parentKey);
             }
         }
         requestReferenceFromServer(parentObject, locationKey, parentKey, args);
+    }
+
+    private ArrayList<Requester> getPendingRequesters(HashMap<String, ArrayList<Requester>> requesters, String key) {
+        ArrayList<Requester> pending = requesters.get(key);
+        if (pending != null) {
+            pending.removeIf(requester -> requester.completed);
+            if (pending.isEmpty()) {
+                requesters.remove(key);
+                return null;
+            }
+        }
+        return pending;
+    }
+
+    private boolean hasPendingRequesters(String locationKey, String parentKey) {
+        return getPendingRequesters(locationRequester, locationKey) != null
+                || getPendingRequesters(parentRequester, parentKey) != null;
     }
 
     private String getObjectString(Object parentObject) {
@@ -1024,11 +1041,10 @@ public class FileRefController extends BaseController {
                     newRef = Utilities.bytesToHex(fileLoadOperation.location.file_reference);
                 }
             }
-            fileLoadOperation.requestingReference = false;
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("debug_loading: " + fileLoadOperation.getCacheFileFinal().getName() + " " + oldRef + " " + newRef + " reference updated resume download");
             }
-            fileLoadOperation.startDownloadRequest(-1);
+            fileLoadOperation.onReferenceUpdated();
         }
         return true;
     }
@@ -1114,7 +1130,9 @@ public class FileRefController extends BaseController {
                 if (found) {
                     putReponseToCache(cacheKey, response);
                 }
-                parentRequester.remove(parentKey);
+                if (!fromCache || arrayList.stream().allMatch(requester -> requester.completed)) {
+                    parentRequester.remove(parentKey);
+                }
             }
         }
         byte[] result = null;
@@ -1127,6 +1145,10 @@ public class FileRefController extends BaseController {
         cacheKey = locationKey;
         for (int q = 0, N = arrayList.size(); q < N; q++) {
             Requester requester = arrayList.get(q);
+            // Every requester must resolve its own location, even in a mixed batch.
+            result = null;
+            locationReplacement = null;
+            needReplacement = null;
             if (requester.completed) {
                 continue;
             }
@@ -1494,12 +1516,22 @@ public class FileRefController extends BaseController {
             if (result != null) {
                 if (onUpdateObjectReference(requester, result, locationReplacement != null ? locationReplacement[0] : null, fromCache)) {
                     found = true;
+                } else {
+                    requester.completed = false;
                 }
             } else {
-                sendErrorToObject(requester.args, 1);
+                if (fromCache) {
+                    // A cache miss is not a server failure; keep this waiter for backfill.
+                    requester.completed = false;
+                } else {
+                    sendErrorToObject(requester.args, 1);
+                }
             }
         }
-        locationRequester.remove(locationKey);
+        arrayList.removeIf(requester -> requester.completed);
+        if (arrayList.isEmpty()) {
+            locationRequester.remove(locationKey);
+        }
         if (found) {
             putReponseToCache(cacheKey, response);
         }

@@ -16,6 +16,10 @@ public class ChatListViewPaddingsAnimator {
     }
 
     private int currentAdditionalHeight;
+
+    // Never compensate the initial transition from the placeholder zero padding.
+    private boolean appliedRealTopPadding;
+
     public void setPaddings(
         int paddingTopTarget,
         float paddingBottomAnimated, boolean allowScrollCompensation
@@ -41,7 +45,8 @@ public class ChatListViewPaddingsAnimator {
             final int dy = paddingTopOld - paddingTop;
 
 
-            if (allowScrollCompensation && dy != 0) {
+            if (allowScrollCompensation && dy != 0
+                    && (appliedRealTopPadding || dy < 0 && recyclerView.getChildCount() > 0 && recyclerView.canScrollVertically(1))) {
                 final boolean canScrollDown = recyclerView.canScrollVertically(1);
                 final boolean canScrollUp = recyclerView.canScrollVertically(-1);
                 if (dy < 0 && !canScrollDown || dy > 0 && !canScrollUp) {
@@ -63,6 +68,10 @@ public class ChatListViewPaddingsAnimator {
                     recyclerView.getPaddingRight(),
                     paddingBottom
             );
+
+            if (paddingTop != 0) {
+                appliedRealTopPadding = true;
+            }
         }
     }
 

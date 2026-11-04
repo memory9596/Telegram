@@ -1119,6 +1119,7 @@ public class ChatActivity extends BaseFragment implements
     private AnimatorSet scrimAnimatorSet;
     public ActionBarPopupWindow scrimPopupWindow;
     private boolean scrimPopupWindowHideDimOnDismiss = true;
+    private static final long QUICK_SHARE_OPEN_DELAY_MS = 200;
     private ShareAlert quickShareAlert;
     private ShareAlert.QuickShareCells quickShareCells;
     private ShareAlert.QuickShareCells pendingQuickShareCells;
@@ -13113,7 +13114,7 @@ public class ChatActivity extends BaseFragment implements
             clearSelectionMode(true);
             actionBar.runAfterActionModeAnimation(() -> {
                 if (generation != quickShareGeneration) return;
-                pendingQuickShareSelectionExit = () -> runAfterQuickShareDraw(generation);
+                pendingQuickShareSelectionExit = () -> runAfterQuickShareDraw(generation, QUICK_SHARE_OPEN_DELAY_MS);
                 finishQuickShareSelectionExit();
             });
         } else if (scrimPopupWindow != null) {
@@ -13125,18 +13126,18 @@ public class ChatActivity extends BaseFragment implements
             scrimPopupWindow.setDismissAnimationDuration(120);
             closeMenu(false);
             if (!scrimViewAlphaAnimator.isRunning()) {
-                runAfterQuickShareDraw(generation);
+                runAfterQuickShareDraw(generation, 0);
             } else {
                 scrimViewAlphaAnimator.addListener(new AnimatorListenerAdapter() {
                     @Override
                     public void onAnimationEnd(Animator animation) {
                         animation.removeListener(this);
-                        runAfterQuickShareDraw(generation);
+                        runAfterQuickShareDraw(generation, 0);
                     }
                 });
             }
         } else {
-            runAfterQuickShareDraw(generation);
+            runAfterQuickShareDraw(generation, 0);
         }
     }
 
@@ -13156,22 +13157,27 @@ public class ChatActivity extends BaseFragment implements
         }
     }
 
-    private void runAfterQuickShareDraw(int generation) {
+    private void runAfterQuickShareDraw(int generation, long openDelayMs) {
         if (generation != quickShareGeneration || pendingQuickShareOpen == null) return;
         if (!canShowQuickShare(generation)) {
             cancelPendingQuickShare();
             return;
         }
         if (actionBar != null && actionBar.isActionModeAnimationRunning()) {
-            actionBar.runAfterActionModeAnimation(() -> runAfterQuickShareDraw(generation));
+            actionBar.runAfterActionModeAnimation(() -> runAfterQuickShareDraw(generation, openDelayMs));
             return;
         }
         if (quickSharePreparationDrawListener != null) quickSharePreparationDrawListener.removeListener();
         quickSharePreparationDrawListener = OneShotPreDrawListener.add(fragmentView, () -> {
             if (generation != quickShareGeneration) return;
             quickSharePreparationDrawListener = null;
-            // Construct after this traversal has painted the completed exit transition.
-            fragmentView.post(pendingQuickShareOpen);
+            // Let the selection-exit frame finish rendering before constructing and opening
+            // ShareAlert, whose first glass capture and sheet frames are also render-heavy.
+            if (openDelayMs > 0) {
+                fragmentView.postDelayed(pendingQuickShareOpen, openDelayMs);
+            } else {
+                fragmentView.post(pendingQuickShareOpen);
+            }
         });
         fragmentView.invalidate();
     }
@@ -17293,6 +17299,7 @@ public class ChatActivity extends BaseFragment implements
             ChatMessageCell messageCell = null;
             if (view instanceof ChatMessageCell) {
                 messageCell = (ChatMessageCell) view;
+                messageCell.setDownloadVisible(bottom > clipTopFinal && top < clipBottomFinal);
             }
             if (bottom <= clipTopFinal || top > clipBottomFinal) {
                 if (messageCell != null) {
@@ -23221,41 +23228,104 @@ public class ChatActivity extends BaseFragment implements
 
         final boolean waitForMoreMessages = isCache && load_type != 1 && messages.isEmpty() && !endReached[0] && mergeDialogId == 0 && currentEncryptedChat == null && !chatAdapter.isFiltered;
         if (load_type == 1) {
+            boolean hadPendingScroll = chatLayoutManager != null && chatLayoutManager.hasPendingScrollPosition();
             if (!chatWasReset && messArr.size() != count && (!isCache || currentEncryptedChat != null || forwardEndReached[loadIndex])) {
                 forwardEndReached[loadIndex] = true;
                 if (loadIndex != 1) {
                     first_unread_id = 0;
                     last_message_id = 0;
                     createUnreadMessageAfterId = 0;
-                    if (!universalNotify && !chatAdapter.isFiltered) {
-                        chatAdapter.notifyItemRemoved(chatAdapter.loadingDownRow);
+                }
+                int removedLoadingDownRow = chatAdapter.loadingDownRow;
+                int loadingDownAnchorIndex = -1;
+                MessageObject loadingDownAnchor = null;
+                int loadingDownAnchorOffset = 0;
+                boolean loadingDownAnchorFromBottom = false;
+                if (removedLoadingDownRow >= 0 && newRowsCount == 0 && !universalNotify && !chatAdapter.isFiltered
+                        && !postponedScroll && chatListView != null && chatLayoutManager != null
+                        && !hadPendingScroll) {
+                    ArrayList<MessageObject> adapterMessages = chatAdapter.getMessages();
+                    for (int i = 0; i < chatListView.getChildCount(); i++) {
+                        View child = chatListView.getChildAt(i);
+                        MessageObject visibleMessage = null;
+                        if (child instanceof ChatMessageCell) {
+                            visibleMessage = ((ChatMessageCell) child).getMessageObject();
+                        } else if (child instanceof ChatActionCell) {
+                            visibleMessage = ((ChatActionCell) child).getMessageObject();
+                        }
+                        int childPosition = chatListView.getChildAdapterPosition(child);
+                        int messageIndex = childPosition - chatAdapter.messagesStartRow;
+                        if (visibleMessage != null && childPosition >= chatAdapter.messagesStartRow
+                                && childPosition < chatAdapter.messagesEndRow && messageIndex >= 0
+                                && messageIndex < adapterMessages.size() && adapterMessages.get(messageIndex).equals(visibleMessage)) {
+                            loadingDownAnchorIndex = messageIndex;
+                            loadingDownAnchor = visibleMessage;
+                            loadingDownAnchorFromBottom = chatLayoutManager.getReverseLayout();
+                            loadingDownAnchorOffset = loadingDownAnchorFromBottom
+                                    ? getScrollingOffsetForView(child)
+                                    : child.getTop() - (int) chatListViewPaddingTop;
+                            break;
+                        }
+                    }
+                }
+                if (removedLoadingDownRow >= 0 && !universalNotify && !chatAdapter.isFiltered) {
+                    chatAdapter.updateRowsInternal();
+                    if (chatAdapter.loadingDownRow < 0) {
+                        chatAdapter.notifyItemRemoved(removedLoadingDownRow);
+                        if (hadPendingScroll && !postponedScroll) {
+                            chatLayoutManager.offsetPendingScrollPosition(removedLoadingDownRow, -1, chatAdapter.getItemCount());
+                        } else if (newRowsCount == 0 && !postponedScroll && loadingDownAnchorIndex >= 0
+                                && loadingDownAnchor != null && chatLayoutManager != null
+                                && !chatLayoutManager.hasPendingScrollPosition()) {
+                            ArrayList<MessageObject> adapterMessages = chatAdapter.getMessages();
+                            int anchorPosition = chatAdapter.messagesStartRow + loadingDownAnchorIndex;
+                            if (loadingDownAnchorIndex < adapterMessages.size()
+                                    && adapterMessages.get(loadingDownAnchorIndex).equals(loadingDownAnchor)
+                                    && anchorPosition >= 0 && anchorPosition < chatAdapter.getItemCount()) {
+                                chatLayoutManager.scrollToPositionWithOffset(
+                                        anchorPosition, loadingDownAnchorOffset, loadingDownAnchorFromBottom);
+                            }
+                        }
                     }
                 }
                 startLoadFromMessageId = 0;
             }
-            if (newRowsCount > 0 && !chatAdapter.isFiltered) {
-                int top = 0;
+            if (newRowsCount > 0 && !chatAdapter.isFiltered && !chatAdapter.isFrozen) {
+                int anchorOffset = 0;
+                boolean anchorFromBottom = chatLayoutManager != null && chatLayoutManager.getReverseLayout();
                 MessageObject scrollToMessageObject = null;
-                for (int i = 0; i < chatListView.getChildCount(); i++) {
-                    View v = chatListView.getChildAt(i);
-                    if (v instanceof ChatMessageCell) {
-                        scrollToMessageObject = ((ChatMessageCell) v).getMessageObject();
-                        top = getScrollingOffsetForView(v);
-                        break;
-                    } else if (v instanceof ChatActionCell) {
-                        scrollToMessageObject = ((ChatActionCell) v).getMessageObject();
-                        top = getScrollingOffsetForView(v);
-                        break;
+                if (chatListView != null && !hadPendingScroll) {
+                    for (int i = 0; i < chatListView.getChildCount(); i++) {
+                        View v = chatListView.getChildAt(i);
+                        MessageObject visibleMessage = null;
+                        if (v instanceof ChatMessageCell) {
+                            visibleMessage = ((ChatMessageCell) v).getMessageObject();
+                        } else if (v instanceof ChatActionCell) {
+                            visibleMessage = ((ChatActionCell) v).getMessageObject();
+                        }
+                        if (visibleMessage != null) {
+                            scrollToMessageObject = visibleMessage;
+                            anchorOffset = anchorFromBottom
+                                    ? getScrollingOffsetForView(v)
+                                    : v.getTop() - (int) chatListViewPaddingTop;
+                            break;
+                        }
                     }
                 }
 
                 if (!universalNotify && !postponedScroll) {
-                    chatAdapter.notifyItemRangeInserted(1, newRowsCount);
+                    chatAdapter.updateRowsInternal();
+                    int insertStart = chatAdapter.messagesStartRow;
+                    chatAdapter.notifyItemRangeInserted(insertStart, newRowsCount);
                     chatAdapter.updateRowsSafe();
-                    if (scrollToMessageObject != null) {
-                        int scrollToIndex = messages.indexOf(scrollToMessageObject);
-                        if (scrollToIndex > 0) {
-                            chatLayoutManager.scrollToPositionWithOffset(chatAdapter.messagesStartRow + scrollToIndex, top);
+                    if (hadPendingScroll) {
+                        chatLayoutManager.offsetPendingScrollPosition(insertStart, newRowsCount, chatAdapter.getItemCount());
+                    } else if (scrollToMessageObject != null && chatLayoutManager != null
+                            && !chatLayoutManager.hasPendingScrollPosition()) {
+                        int scrollToIndex = chatAdapter.getMessages().indexOf(scrollToMessageObject);
+                        int scrollToPosition = chatAdapter.messagesStartRow + scrollToIndex;
+                        if (scrollToIndex >= 0 && scrollToPosition >= 0 && scrollToPosition < chatAdapter.getItemCount()) {
+                            chatLayoutManager.scrollToPositionWithOffset(scrollToPosition, anchorOffset, anchorFromBottom);
                         }
                     }
                 }
@@ -26576,7 +26646,9 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private int getScrollingOffsetForView(View v) {
-        FileLog.d("getScrollingOffsetForView view=" + v + " results in {"+(chatListView.getMeasuredHeight() - v.getBottom() - chatListView.getPaddingBottom())+"} chatHeight=" + chatListView.getMeasuredHeight() + " bottom=" + v.getBottom() + " paddingBottom=" + chatListView.getPaddingBottom());
+        if (BuildVars.LOGS_ENABLED) {
+            FileLog.d("getScrollingOffsetForView view=" + v + " results in {"+(chatListView.getMeasuredHeight() - v.getBottom() - chatListView.getPaddingBottom())+"} chatHeight=" + chatListView.getMeasuredHeight() + " bottom=" + v.getBottom() + " paddingBottom=" + chatListView.getPaddingBottom());
+        }
         return chatListView.getMeasuredHeight() - v.getBottom() - chatListView.getPaddingBottom();
     }
 
@@ -40634,7 +40706,7 @@ public class ChatActivity extends BaseFragment implements
                 chatListView.setItemAnimator(chatListItemAnimator);
             }
             updateRowsInternal();
-            if (positionStart == 1 && itemCount > 0) {
+            if (positionStart == messagesStartRow && itemCount > 0) {
                 int lastPosition = positionStart + itemCount;
                 if (lastPosition >= messagesStartRow && lastPosition < messagesEndRow) {
                     MessageObject m1 = messages.get(lastPosition - messagesStartRow);
