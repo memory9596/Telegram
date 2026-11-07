@@ -241,7 +241,7 @@ public static VideoAds make(
 
     private void schedule() {
         AndroidUtilities.cancelRunOnUIThread(showRunnable);
-        if (stopped || waitingPaused || !loaded || ads.isEmpty() || isSponsoredDisabled()) return;
+        if (stopped || waitingPaused || !loaded || ads.isEmpty() || bulletinFactory == null || isSponsoredDisabled()) return;
         final int delay = first ? start_delay : between_delay;
         final long timePassed = System.currentTimeMillis() - lastTime;
         // Hidden ads have no bulletin duration to pace a zero/negative between_delay.
@@ -274,7 +274,7 @@ public static VideoAds make(
     private float currentMenuTranslationY;
 
     private void show() {
-        if (stopped || waitingPaused || ads.isEmpty() || isSponsoredDisabled()) return;
+        if (stopped || waitingPaused || ads.isEmpty() || bulletinFactory == null || isSponsoredDisabled()) return;
         if (!showEnabled) {
             final TLRPC.TL_sponsoredMessage ad = ads.remove(0);
             // This is the existing exposure endpoint, not proof of an actual view.
@@ -596,6 +596,7 @@ public static VideoAds make(
         if (stopped) return;
         setWaitingPaused(true);
         stopped = true;
+        onPopupCallback = null;
         if (bulletin != null) {
             currentBulletinPassedTime = System.currentTimeMillis() - bulletinShowTime;
             if (!ads.isEmpty()) {
@@ -615,6 +616,10 @@ public static VideoAds make(
             currentMenu.dismiss();
             currentMenu = null;
         }
+        if (premiumSheet != null) {
+            premiumSheet.dismiss();
+            premiumSheet = null;
+        }
         bulletin = null;
         if (loading) {
             ConnectionsManager.getInstance(currentAccount).cancelRequest(requestId, true);
@@ -622,6 +627,7 @@ public static VideoAds make(
             loading = false;
         }
         AndroidUtilities.cancelRunOnUIThread(showRunnable);
+        bulletinFactory = null;
     }
 
     public static class AdOptionsDrawable extends Drawable {
