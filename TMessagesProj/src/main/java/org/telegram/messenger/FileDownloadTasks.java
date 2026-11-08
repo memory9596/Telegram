@@ -808,11 +808,20 @@ public final class FileDownloadTasks implements NotificationCenter.NotificationC
 
     private synchronized void load(Entry entry) {
         if (entry.state.complete || entry.state.blocked()) return;
-        // Joining an active stream must not reset its seek/download offset to zero.
-        FileLoader loader = FileLoader.getInstance(account);
-        if (loader.isLoadingFile(entry.fileName) && !loader.isWaitingForStream(entry.fileName)) return;
+        // Players check this synchronously before joining the resumed transfer.
         blockedFiles.remove(entry.fileName);
-        entry.source.load(account);
+        FileLoader loader = FileLoader.getInstance(account);
+        // Cancellation removes the loading marker asynchronously on this same queue.
+        // Inspect it only after earlier cancellations, and recheck task ownership then.
+        loader.getFileLoaderQueue().postRunnable(() -> {
+            synchronized (FileDownloadTasks.this) {
+                if (entries.get(entry.fileName) != entry || entry.state.complete || entry.state.blocked()) return;
+                blockedFiles.remove(entry.fileName);
+                // Joining an active stream must not reset its seek/download offset to zero.
+                if (loader.isLoadingFile(entry.fileName) && !loader.isWaitingForStream(entry.fileName)) return;
+                entry.source.load(account);
+            }
+        });
     }
 
     private synchronized void stopTransfer(Entry entry) {
