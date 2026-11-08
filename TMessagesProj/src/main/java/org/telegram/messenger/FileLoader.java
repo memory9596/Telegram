@@ -605,46 +605,53 @@ public class FileLoader extends BaseController {
         } else {
             fileName = name;
         }
-        LoadOperationUIObject uiObject = loadOperationPathsUI.remove(fileName);
+        LoadOperationUIObject uiObject = loadOperationPathsUI.get(fileName);
         Runnable runnable = uiObject != null ? uiObject.loadInternalRunnable : null;
-        boolean removed = uiObject != null;
         if (runnable != null) {
             fileLoaderQueue.cancelRunnable(runnable);
         }
         fileLoaderQueue.postRunnable(() -> {
-            FileLoadOperation operation = loadOperationPaths.remove(fileName);
-            if (operation != null) {
+            FileLoadOperation operation = loadOperationPaths.get(fileName);
+            // Keep completed downloads registered while their final files are being prepared.
+            if (operation != null && operation.isFinished() && !operation.isPreloadFinished()) {
+                return;
+            }
+            boolean removed = uiObject != null && loadOperationPathsUI.remove(fileName, uiObject);
+            if (operation != null && loadOperationPaths.remove(fileName, operation)) {
                 FileLoaderPriorityQueue queue = operation.getQueue();
                 queue.cancel(operation);
             }
+            if (removed && document != null) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    getNotificationCenter().postNotificationName(NotificationCenter.onDownloadingFilesChanged);
+                });
+            }
         });
-        if (removed && document != null) {
-            AndroidUtilities.runOnUIThread(() -> {
-                getNotificationCenter().postNotificationName(NotificationCenter.onDownloadingFilesChanged);
-            });
-        }
     }
 
     public void cancel(FileLoadOperation operation) {
         if (operation == null) return;
         final String fileName = operation.getFileName();
-        LoadOperationUIObject uiObject = loadOperationPathsUI.remove(fileName);
-        Runnable runnable = uiObject != null ? uiObject.loadInternalRunnable : null;
-        boolean removed = uiObject != null;
-        if (runnable != null) {
-            fileLoaderQueue.cancelRunnable(runnable);
-        }
         fileLoaderQueue.postRunnable(() -> {
-            FileLoadOperation operation2 = loadOperationPaths.remove(fileName);
-            if (operation2 != null) {
+            FileLoadOperation operation2 = loadOperationPaths.get(fileName);
+            if (operation2 != operation || operation2.isFinished() && !operation2.isPreloadFinished()) {
+                return;
+            }
+            LoadOperationUIObject uiObject = loadOperationPathsUI.get(fileName);
+            Runnable runnable = uiObject != null ? uiObject.loadInternalRunnable : null;
+            if (runnable != null) {
+                fileLoaderQueue.cancelRunnable(runnable);
+            }
+            boolean removed = uiObject != null && loadOperationPathsUI.remove(fileName, uiObject);
+            if (loadOperationPaths.remove(fileName, operation2)) {
                 operation2.getQueue().cancel(operation2);
             }
+            if (removed) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    getNotificationCenter().postNotificationName(NotificationCenter.onDownloadingFilesChanged);
+                });
+            }
         });
-        if (removed) {
-            AndroidUtilities.runOnUIThread(() -> {
-                getNotificationCenter().postNotificationName(NotificationCenter.onDownloadingFilesChanged);
-            });
-        }
     }
 
     public void changePriority(int priority, final TLRPC.Document document, final SecureDocument secureDocument, final WebFile webDocument, final TLRPC.FileLocation location, final String locationExt, String name) {
@@ -1133,17 +1140,28 @@ public class FileLoader extends BaseController {
 
             @Override
             public void didFailedLoadingFile(FileLoadOperation operation, int reason) {
-                loadOperationPathsUI.remove(fileName);
-                checkDownloadQueue(operation, operation.getQueue());
-                if (delegate != null) {
-                    delegate.fileDidFailedLoad(fileName, reason);
-                }
+                fileLoaderQueue.postRunnable(() -> {
+                    // A cancelled operation can finish on stageQueue after a replacement
+                    // has started. Its callback must not erase or fail the new download.
+                    FileLoadOperation current = loadOperationPaths.get(fileName);
+                    FileLoaderPriorityQueue queue = operation.getQueue();
+                    if (queue.remove(operation)) {
+                        loadOperationPaths.remove(fileName, operation);
+                        queue.checkLoadingOperations(operation.isStory);
+                    }
+                    if (current != null && current != operation) return;
+                    if (current == operation) loadOperationPathsUI.remove(fileName);
+                    else if (loadOperationPathsUI.containsKey(fileName)) return;
+                    if (delegate != null) {
+                        delegate.fileDidFailedLoad(fileName, reason);
+                    }
 
-                if (parentObject instanceof MessageObject && isDownloadDocument(document, (MessageObject) parentObject) && reason == 0) {
-                    getDownloadController().onDownloadFail((MessageObject) parentObject, reason);
-                } else if (reason == -1) {
-                    LaunchActivity.checkFreeDiscSpaceStatic(2);
-                }
+                    if (parentObject instanceof MessageObject && isDownloadDocument(document, (MessageObject) parentObject) && reason == 0) {
+                        getDownloadController().onDownloadFail((MessageObject) parentObject, reason);
+                    } else if (reason == -1) {
+                        LaunchActivity.checkFreeDiscSpaceStatic(2);
+                    }
+                });
             }
 
             @Override
