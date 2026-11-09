@@ -799,7 +799,7 @@ public class SearchDownloadsContainer extends FrameLayout implements Notificatio
     }
 
     public void showPremiumFloodWaitBulletin(final boolean isUpload, final boolean force) {
-        if (parentFragment == null || !recyclerListView.isAttachedToWindow()) return;
+        if (!ConnectionsManager.premiumFloodWaitBulletinsEnabled || parentFragment == null || !recyclerListView.isAttachedToWindow()) return;
 
         final long now = System.currentTimeMillis();
         if (!force && now - ConnectionsManager.lastPremiumFloodWaitShown < 1000L * MessagesController.getInstance(currentAccount).config.uploadPremiumSpeedupNotifyPeriod.get()) {
