@@ -1608,7 +1608,36 @@ public class ChatActivity extends BaseFragment implements
 
     MessagePreviewView forwardingPreviewView;
 
+    private final Runnable updateVideoPreviewsRunnable = this::updateVideoPreviews;
+
+    private void updateVideoPreviews() {
+        if (chatListView == null) return;
+        for (int i = 0; i < chatListView.getChildCount(); i++) {
+            View child = chatListView.getChildAt(i);
+            if (child instanceof ChatMessageCell) {
+                ChatMessageCell cell = (ChatMessageCell) child;
+                MessageObject message = cell.getMessageObject();
+                if (message != null && message.isVideo()) {
+                    cell.checkVideoPlayback(true, null);
+                    cell.updateButtonState(false, true, false);
+                }
+            }
+        }
+    }
+
     private PhotoViewer.PhotoViewerProvider photoViewerProvider = new PhotoViewer.EmptyPhotoViewerProvider() {
+
+        @Override
+        public void willSwitchFromPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index) {
+            AndroidUtilities.cancelRunOnUIThread(updateVideoPreviewsRunnable);
+            AndroidUtilities.runOnUIThread(updateVideoPreviewsRunnable);
+        }
+
+        @Override
+        public void onClose() {
+            AndroidUtilities.cancelRunOnUIThread(updateVideoPreviewsRunnable);
+            updateVideoPreviews();
+        }
 
         @Override
         public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
@@ -1622,6 +1651,18 @@ public class ChatActivity extends BaseFragment implements
         }
     };
     private PhotoViewer.PhotoViewerProvider photoViewerPaidMediaProvider = new PhotoViewer.EmptyPhotoViewerProvider() {
+
+        @Override
+        public void willSwitchFromPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index) {
+            AndroidUtilities.cancelRunOnUIThread(updateVideoPreviewsRunnable);
+            AndroidUtilities.runOnUIThread(updateVideoPreviewsRunnable);
+        }
+
+        @Override
+        public void onClose() {
+            AndroidUtilities.cancelRunOnUIThread(updateVideoPreviewsRunnable);
+            updateVideoPreviews();
+        }
 
         @Override
         public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
@@ -3415,6 +3456,7 @@ public class ChatActivity extends BaseFragment implements
         TranscribeButton.stopLocal(dialog_id); // [DICTATION] on-device transcriptions of this chat's voice messages
         getMessagesController().setSkipPeerDialogOnLoad(classGuid, false);
         super.onFragmentDestroy();
+        AndroidUtilities.cancelRunOnUIThread(updateVideoPreviewsRunnable);
         if (messageMetricsView != null) {
             messageMetricsView.finish();
         }
@@ -24531,6 +24573,7 @@ public class ChatActivity extends BaseFragment implements
                     } else if (messageObject.isVoice() || messageObject.isMusic()) {
                         cell.updateButtonState(false, true, false);
                     } else if (messageObject.isVideo()) {
+                        cell.checkVideoPlayback(true, null);
                         cell.updateButtonState(false, true, false);
                         if (!MediaController.getInstance().isPlayingMessage(messageObject) && !MediaController.getInstance().isGoingToShowMessageObject(messageObject)) {
                             AnimatedFileDrawable animation = cell.getPhotoImage().getAnimation();
