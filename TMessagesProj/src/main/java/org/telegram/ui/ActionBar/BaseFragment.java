@@ -142,7 +142,11 @@ public abstract class BaseFragment {
         }
     }
 
-    public static interface AttachedSheetWindow {}
+    public static interface AttachedSheetWindow {
+        default boolean drawsBelowNavigationBar() {
+            return false;
+        }
+    }
 
     @Nullable
     public StoryViewer getLastStoryViewer() {
