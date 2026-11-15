@@ -8,6 +8,7 @@ import android.graphics.Paint;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.Utilities;
+import org.telegram.ui.Components.blur3.utils.BitmapMemoizedMetadata;
 import org.telegram.utils.wallpaper.WallpaperGiftPatternPosition;
 
 import java.lang.ref.WeakReference;
@@ -21,6 +22,15 @@ import java.util.List;
 final class WallpaperMemos {
 
     private WallpaperMemos() {
+    }
+
+    private static Bitmap immutableMask(Bitmap bitmap) {
+        if (!bitmap.isMutable()) {
+            return bitmap;
+        }
+        // Reuse one texture across wallpaper draws and glass captures until the source pixels change.
+        final Bitmap immutable = bitmap.copy(Bitmap.Config.ALPHA_8, false);
+        return immutable != null ? immutable : bitmap;
     }
 
     /**
@@ -120,10 +130,11 @@ final class WallpaperMemos {
     }
 
     /**
-     * The pattern as ALPHA_8 with the gift silhouettes drawn in. An ALPHA_8 pattern without gifts is
-     * returned as is.
+     * The pattern as ALPHA_8 with the gift silhouettes drawn in. An immutable ALPHA_8 pattern without
+     * gifts is returned as is; mutable inputs get a generation-aware immutable snapshot.
      */
     static final class PatternMask {
+        private final BitmapMemoizedMetadata<Bitmap> renderBitmap = new BitmapMemoizedMetadata<>(WallpaperMemos::immutableMask);
         private final Source pattern = new Source();
         private final Source gift = new Source();
         private List<WallpaperGiftPatternPosition> lastPositions;
@@ -135,14 +146,14 @@ final class WallpaperMemos {
         Bitmap get(Bitmap patternBitmap, @Nullable Bitmap giftBitmap, @Nullable List<WallpaperGiftPatternPosition> positions, int giftIndex) {
             final boolean withGifts = giftBitmap != null && positions != null;
             if (!withGifts && patternBitmap.getConfig() == Bitmap.Config.ALPHA_8) {
-                return patternBitmap;
+                return renderBitmap.get(patternBitmap);
             }
             if (result != null
                 && !pattern.changed(patternBitmap)
                 && !gift.changed(withGifts ? giftBitmap : null)
                 && lastPositions == positions
                 && lastGiftIndex == giftIndex) {
-                return result;
+                return renderBitmap.get(result);
             }
             final int w = patternBitmap.getWidth(), h = patternBitmap.getHeight();
             if (result == null || result.getWidth() != w || result.getHeight() != h) {
@@ -171,12 +182,13 @@ final class WallpaperMemos {
             gift.set(withGifts ? giftBitmap : null);
             lastPositions = positions;
             lastGiftIndex = giftIndex;
-            return result;
+            return renderBitmap.get(result);
         }
     }
 
     /** 255 - alpha of an ALPHA_8 mask: drawn in black over the darkened gradient of a dark wallpaper. */
     static final class InvertedMask {
+        private final BitmapMemoizedMetadata<Bitmap> renderBitmap = new BitmapMemoizedMetadata<>(WallpaperMemos::immutableMask);
         private final Source source = new Source();
         private Bitmap result;
 
@@ -189,7 +201,7 @@ final class WallpaperMemos {
                 Utilities.applyAlphaInvert(mask, result, 255);
                 source.set(mask);
             }
-            return result;
+            return renderBitmap.get(result);
         }
 
     }
