@@ -7828,10 +7828,7 @@ public class RichMessageLayout {
         public void updateButtonState(boolean animated) {
             final int currentAccount = root.currentAccount;
             final String fileName = FileLoader.getAttachFileName(currentDocument);
-            final boolean fileExists = currentDocument != null && (
-                FileLoader.getInstance(currentAccount).getPathToAttach(currentDocument, true).exists() ||
-                FileLoader.getInstance(currentAccount).getPathToAttach(currentDocument).exists()
-            );
+            final boolean fileExists = currentDocument != null && FileDownloadTasks.localFile(currentAccount, currentDocument, currentMessageObject) != null;
             if (TextUtils.isEmpty(fileName)) {
                 miniButtonState = -1;
                 radialProgress.setIcon(MediaActionDrawable.ICON_NONE, false, false);
