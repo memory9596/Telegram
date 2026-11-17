@@ -9852,7 +9852,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         accountInstance.getSendMessagesHelper().editRichMessage(editingMessageObject, rich, users, fragment, false);
     }
 
-    private static TLGen_InputRichMessage_inputRichMessage richMessageToInputRichMessage(TLGen_RichMessage rich, ArrayList<TLGen_InputUser> users) {
+    public static TLGen_InputRichMessage_inputRichMessage richMessageToInputRichMessage(TLGen_RichMessage rich, ArrayList<TLGen_InputUser> users) {
         TLGen_InputRichMessage_inputRichMessage out = new TLGen_InputRichMessage_inputRichMessage();
         if (rich == null) {
             return out;
