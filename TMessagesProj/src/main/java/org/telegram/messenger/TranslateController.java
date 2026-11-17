@@ -723,9 +723,25 @@ public class TranslateController extends BaseController {
         if (onScreen && isTranslatingDialog(dialogId)) {
             final MessageObject finalMessageObject = messageObject;
             if (finalMessageObject.type == MessageObject.TYPE_ARTICLE) {
-                if (finalMessageObject.messageOwner.translatedRichMessage == null || !language.equals(finalMessageObject.messageOwner.translatedToLanguage)) {
+                if (hasFailedRichTranslation(finalMessageObject, language)) {
+                    return;
+                }
+                final TL_iv.RichMessage source = finalMessageObject.messageOwner.rich_message;
+                if (finalMessageObject.messageOwner.translatedRichMessage == null || !language.equals(finalMessageObject.messageOwner.translatedToLanguage) ||
+                    source != null && !source.part && finalMessageObject.messageOwner.translatedRichMessage.part) {
                     NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.messageTranslating, finalMessageObject);
                     pushRichMessageToTranslate(finalMessageObject, language, (id, rich, lang) -> {
+                        if (source != null && source.part && finalMessageObject.messageOwner.rich_message != null && !finalMessageObject.messageOwner.rich_message.part) {
+                            // Expansion starts a full translation; a late preview must not replace it.
+                            return;
+                        }
+                        if (!TextUtils.equals(lang, getDialogTranslateTo(dialogId))) {
+                            return;
+                        }
+                        if (rich == null) {
+                            NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.messageTranslated, finalMessageObject);
+                            return;
+                        }
                         if (finalMessageObject.getId() != id) {
                             FileLog.e("wtf, asked to translate " + finalMessageObject.getId() + " rich message but got " + id + "!");
                         }
@@ -869,6 +885,15 @@ public class TranslateController extends BaseController {
         final long dialogId = messageObject.getDialogId();
         if (!isFeatureAvailable(dialogId)) {
             return;
+        }
+        synchronized (this) {
+            HashMap<Integer, FailedRichTranslation> failures = failedRichTranslations.get(dialogId);
+            if (failures != null) {
+                failures.remove(messageObject.getId());
+                if (failures.isEmpty()) {
+                    failedRichTranslations.remove(dialogId);
+                }
+            }
         }
         messageObject.messageOwner.translatedToLanguage = null;
         messageObject.messageOwner.translatedText = null;
@@ -1579,12 +1604,34 @@ public class TranslateController extends BaseController {
     }
 
     private final HashMap<Long, ArrayList<PendingRichTranslation>> pendingRichTranslations = new HashMap<>();
+    private final HashMap<Long, HashMap<Integer, String>> fullRichTranslations = new HashMap<>();
+    private final HashMap<Long, HashMap<Integer, FailedRichTranslation>> failedRichTranslations = new HashMap<>();
+
+    private static class FailedRichTranslation {
+        final String language;
+        final boolean full;
+
+        FailedRichTranslation(String language, boolean full) {
+            this.language = language;
+            this.full = full;
+        }
+    }
+
+    private synchronized boolean hasFailedRichTranslation(MessageObject message, String language) {
+        HashMap<Integer, FailedRichTranslation> failures = failedRichTranslations.get(message.getDialogId());
+        FailedRichTranslation failure = failures == null ? null : failures.get(message.getId());
+        return failure != null && TextUtils.equals(failure.language, language) &&
+            message.messageOwner.rich_message != null && failure.full == !message.messageOwner.rich_message.part;
+    }
 
     private static class PendingRichTranslation {
         Runnable runnable;
         ArrayList<Integer> messageIds = new ArrayList<>();
+        ArrayList<TL_iv.RichMessage> richMessages = new ArrayList<>();
+        RichMessageTranslation translation;
         ArrayList<Utilities.Callback3<Integer, TL_iv.RichMessage, String>> callbacks = new ArrayList<>();
         String language;
+        boolean full;
 
         int delay = GROUPING_TRANSLATIONS_TIMEOUT;
 
@@ -1604,15 +1651,35 @@ public class TranslateController extends BaseController {
         }
 
         final long dialogId = message.getDialogId();
+        final boolean full = !message.messageOwner.rich_message.part;
 
         PendingRichTranslation pendingTranslation;
         synchronized (this) {
+            HashMap<Integer, String> fullTranslations = fullRichTranslations.get(dialogId);
+            if (full) {
+                if (fullTranslations == null) {
+                    fullRichTranslations.put(dialogId, fullTranslations = new HashMap<>());
+                }
+                // Keep the upgrade after completion: other MessageObjects may still hold a preview.
+                fullTranslations.put(message.getId(), language);
+            } else if (fullTranslations != null && TextUtils.equals(fullTranslations.get(message.getId()), language)) {
+                return;
+            }
             ArrayList<PendingRichTranslation> dialogPendingTranslations = pendingRichTranslations.get(dialogId);
             if (dialogPendingTranslations == null) {
                 pendingRichTranslations.put(dialogId, dialogPendingTranslations = new ArrayList<>());
             }
 
-            if (dialogPendingTranslations.isEmpty()) {
+            for (PendingRichTranslation translation : dialogPendingTranslations) {
+                if (translation.full == full && TextUtils.equals(translation.language, language) && translation.messageIds.contains(message.getId())) {
+                    return;
+                }
+            }
+
+            if (dialogPendingTranslations.isEmpty() ||
+                dialogPendingTranslations.get(dialogPendingTranslations.size() - 1).reqId != -1 ||
+                dialogPendingTranslations.get(dialogPendingTranslations.size() - 1).full != full ||
+                !TextUtils.equals(dialogPendingTranslations.get(dialogPendingTranslations.size() - 1).language, language)) {
                 dialogPendingTranslations.add(pendingTranslation = new PendingRichTranslation());
             } else {
                 pendingTranslation = dialogPendingTranslations.get(dialogPendingTranslations.size() - 1);
@@ -1633,18 +1700,25 @@ public class TranslateController extends BaseController {
             }
             loadingTranslations.add(message.getId());
             pendingTranslation.messageIds.add(message.getId());
+            pendingTranslation.richMessages.add(message.messageOwner.rich_message);
             FileLog.d("pending translation +" + message.getId() + " rich message");
-            pendingTranslation.callbacks.add(callback);
+            pendingTranslation.callbacks.add((id, rich, lang) -> {
+                synchronized (TranslateController.this) {
+                    HashMap<Integer, String> fullTranslations1 = fullRichTranslations.get(dialogId);
+                    if (!full && fullTranslations1 != null && TextUtils.equals(fullTranslations1.get(id), lang)) {
+                        return;
+                    }
+                }
+                callback.run(id, rich, lang);
+            });
             pendingTranslation.language = language;
+            pendingTranslation.full = full;
             final PendingRichTranslation pendingTranslation1 = pendingTranslation;
             pendingTranslation.runnable = () -> {
                 synchronized (TranslateController.this) {
-                    ArrayList<PendingRichTranslation> dialogPendingTranslations1 = pendingRichTranslations.get(dialogId);
-                    if (dialogPendingTranslations1 != null) {
-                        dialogPendingTranslations1.remove(pendingTranslation1);
-                        if (dialogPendingTranslations1.isEmpty()) {
-                            pendingRichTranslations.remove(dialogId);
-                        }
+                    ArrayList<PendingRichTranslation> translations = pendingRichTranslations.get(dialogId);
+                    if (translations == null || !translations.contains(pendingTranslation1) || pendingTranslation1.reqId != -1) {
+                        return;
                     }
                 }
 
@@ -1654,39 +1728,69 @@ public class TranslateController extends BaseController {
                 req.id = pendingTranslation1.messageIds;
                 req.to_lang = normalizeLanguage(pendingTranslation1.language);
 
-                final int reqId = getConnectionsManager().sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+                final RichMessageTranslation operation = new RichMessageTranslation(currentAccount, pendingTranslation1.richMessages, req.to_lang, (res, err) -> {
                     final ArrayList<Integer> ids;
                     final ArrayList<Utilities.Callback3<Integer, TL_iv.RichMessage, String>> callbacks;
                     synchronized (TranslateController.this) {
+                        ArrayList<PendingRichTranslation> translations = pendingRichTranslations.get(dialogId);
+                        if (translations == null || !translations.remove(pendingTranslation1)) {
+                            return;
+                        }
                         ids = pendingTranslation1.messageIds;
                         callbacks = pendingTranslation1.callbacks;
+                        if (!(res instanceof TLRPC.TL_messages_translatedRichMessage)) {
+                            // Record failure before publishing completion: rebinding a visible cell
+                            // must not turn an error notification into another automatic request.
+                            HashMap<Integer, FailedRichTranslation> failures = failedRichTranslations.get(dialogId);
+                            if (failures == null) {
+                                failedRichTranslations.put(dialogId, failures = new HashMap<>());
+                            }
+                            for (Integer id : ids) {
+                                failures.put(id, new FailedRichTranslation(pendingTranslation1.language, pendingTranslation1.full));
+                            }
+                        }
+                        for (Integer id : ids) {
+                            boolean pending = false;
+                            for (PendingRichTranslation translation : translations) {
+                                if (translation.messageIds.contains(id)) {
+                                    pending = true;
+                                    break;
+                                }
+                            }
+                            if (!pending) {
+                                loadingTranslations.remove(id);
+                            }
+                        }
+                        if (translations.isEmpty()) {
+                            pendingRichTranslations.remove(dialogId);
+                        }
                     }
                     if (res instanceof TLRPC.TL_messages_translatedRichMessage) {
                         final ArrayList<TL_iv.RichMessage> translated = ((TLRPC.TL_messages_translatedRichMessage) res).result;
-                        final int count = Math.min(callbacks.size(), translated.size());
-                        for (int i = 0; i < count; ++i) {
-                            callbacks.get(i).run(ids.get(i), translated.get(i), pendingTranslation1.language);
+                        for (int i = 0; i < callbacks.size(); ++i) {
+                            TL_iv.RichMessage rich = i < translated.size() ? translated.get(i) : null;
+                            if (rich != null && pendingTranslation1.full && rich.part) {
+                                rich = null;
+                            }
+                            callbacks.get(i).run(ids.get(i), rich, pendingTranslation1.language);
                         }
                     } else if (err != null && "TO_LANG_INVALID".equals(err.text)) {
                         toggleTranslatingDialog(dialogId, false);
                         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, getString(R.string.TranslationFailedAlert2));
                     } else {
-                        if (err != null && "QUOTA_EXCEEDED".equals(err.text)) {
-                            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, getString(R.string.TranslationFailedAlert1));
-                        }
+                        final String floodWait = RichMessageTranslation.getFloodWaitMessage(err);
+                        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR,
+                            floodWait != null ? floodWait : getString(err != null && "QUOTA_EXCEEDED".equals(err.text) ? R.string.TranslationFailedAlert1 : R.string.TranslationFailedAlert2));
                         for (int i = 0; i < callbacks.size(); ++i) {
                             callbacks.get(i).run(ids.get(i), null, pendingTranslation1.language);
                         }
                     }
-                    synchronized (TranslateController.this) {
-                        for (int i = 0; i < ids.size(); ++i) {
-                            loadingTranslations.remove(ids.get(i));
-                        }
-                    }
-                }));
+                });
                 synchronized (TranslateController.this) {
-                    pendingTranslation1.reqId = reqId;
+                    pendingTranslation1.translation = operation;
+                    pendingTranslation1.reqId = 0;
                 }
+                operation.start(req);
             };
             AndroidUtilities.runOnUIThread(pendingTranslation.runnable, pendingTranslation.delay);
             pendingTranslation.delay /= 2;
@@ -1776,15 +1880,18 @@ public class TranslateController extends BaseController {
                 if (translations != null) {
                     for (PendingRichTranslation pendingTranslation : translations) {
                         AndroidUtilities.cancelRunOnUIThread(pendingTranslation.runnable);
-                        if (pendingTranslation.reqId != -1) {
-                            getConnectionsManager().cancelRequest(pendingTranslation.reqId, true);
-                            for (Integer messageId : pendingTranslation.messageIds) {
-                                loadingTranslations.remove(messageId);
-                            }
+                        if (pendingTranslation.translation != null) {
+                            pendingTranslation.translation.cancel();
+                        }
+                        for (Integer messageId : pendingTranslation.messageIds) {
+                            loadingTranslations.remove(messageId);
                         }
                     }
                 }
             }
+            pendingRichTranslations.clear();
+            fullRichTranslations.clear();
+            failedRichTranslations.clear();
         }
     }
 
@@ -1835,15 +1942,17 @@ public class TranslateController extends BaseController {
             if (richTranslations != null) {
                 for (PendingRichTranslation pendingTranslation : richTranslations) {
                     AndroidUtilities.cancelRunOnUIThread(pendingTranslation.runnable);
-                    if (pendingTranslation.reqId != -1) {
-                        getConnectionsManager().cancelRequest(pendingTranslation.reqId, true);
-                        for (Integer messageId : pendingTranslation.messageIds) {
-                            loadingTranslations.remove(messageId);
-                        }
+                    if (pendingTranslation.translation != null) {
+                        pendingTranslation.translation.cancel();
+                    }
+                    for (Integer messageId : pendingTranslation.messageIds) {
+                        loadingTranslations.remove(messageId);
                     }
                 }
                 pendingRichTranslations.remove((Long) dialogId);
             }
+            fullRichTranslations.remove(dialogId);
+            failedRichTranslations.remove(dialogId);
         }
     }
 

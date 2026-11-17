@@ -776,6 +776,33 @@ public class MessageObject {
 
     public void copyStableParams(MessageObject old) {
         stableId = old.stableId;
+        if (old != this && currentAccount == old.currentAccount && getDialogId() == old.getDialogId() &&
+            getId() == old.getId() && (getId() != 0 || messageOwner.random_id != 0 && messageOwner.random_id == old.messageOwner.random_id) &&
+            messageOwner.edit_date == old.messageOwner.edit_date) {
+            boolean richContentChanged = false;
+            // Server refreshes can contain only the preview of an unchanged article.
+            // Keep the full source that was loaded when the user expanded it.
+            if (messageOwner.rich_message != null && messageOwner.rich_message.part &&
+                old.messageOwner.rich_message != null && !old.messageOwner.rich_message.part) {
+                messageOwner.rich_message = old.messageOwner.rich_message;
+                richContentChanged = true;
+            }
+            if (messageOwner.rich_message != null && !messageOwner.rich_message.part &&
+                (messageOwner.translatedRichMessage == null || messageOwner.translatedRichMessage.part) &&
+                old.messageOwner.translatedRichMessage != null && !old.messageOwner.translatedRichMessage.part &&
+                (messageOwner.translatedToLanguage == null || TextUtils.equals(messageOwner.translatedToLanguage, old.messageOwner.translatedToLanguage))) {
+                messageOwner.translatedRichMessage = old.messageOwner.translatedRichMessage;
+                messageOwner.translatedToLanguage = old.messageOwner.translatedToLanguage;
+                richContentChanged = true;
+            }
+            if (richContentChanged) {
+                updateTranslation();
+                generateLayout(null);
+            }
+        }
+        if (richLayout != null && old.richLayout != null) {
+            richLayout.restoreExpansionState(old.richLayout);
+        }
         messageOwner.premiumEffectWasPlayed = old.messageOwner.premiumEffectWasPlayed;
         forcePlayEffect = old.forcePlayEffect;
         wasJustSent = old.wasJustSent;
@@ -3875,7 +3902,7 @@ public class MessageObject {
             TextUtils.equals(translateController.getDialogTranslateTo(getDialogId()), messageOwner.translatedToLanguage)
         ) {
             if (messageOwner.translatedText != null && messageOwner.translatedText == translateController.newsTranslationText(messageOwner)) android.util.Log.d("NEWSTR", "show " + getDialogId() + "_" + getId() + " translated=" + translated + " type=" + type + " obj=" + System.identityHashCode(this));
-            if (translated && !summarized) {
+            if (translated && !summarized && (type != TYPE_ARTICLE || richLayout != null && richLayout.richMessage == getDisplayRichMessage())) {
                 return replyUpdated || false;
             }
             translated = true;
@@ -8976,7 +9003,8 @@ public class MessageObject {
         if (messageOwner == null) {
             return null;
         }
-        if (translated && messageOwner.translatedRichMessage != null) {
+        if (translated && messageOwner.translatedRichMessage != null &&
+            (messageOwner.rich_message == null || messageOwner.rich_message.part || !messageOwner.translatedRichMessage.part)) {
             return messageOwner.translatedRichMessage;
         }
         if (messageOwner.rich_message == null && getMedia(messageOwner) instanceof TLRPC.TL_messageMediaWidget) {
