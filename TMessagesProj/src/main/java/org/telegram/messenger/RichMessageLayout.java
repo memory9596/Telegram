@@ -449,6 +449,7 @@ public class RichMessageLayout {
             }
         }
         applyListPaddingFromBlocks();
+        copyExpansionState(prev);
         this.prev = null;
 
         if (typingAnimator != null) {
@@ -464,6 +465,41 @@ public class RichMessageLayout {
             }
         }
 
+        reposition();
+        snapshotForDetailsAnimation();
+    }
+
+    // Carry UI expansion only; never substitute the previous rich message or layout.
+    private void copyExpansionState(RichMessageLayout previous) {
+        if (previous == null || previous == this || blocks.size() != previous.blocks.size()) return;
+        for (int i = 0; i < blocks.size(); i++) {
+            if (blocks.get(i).getClass() != previous.blocks.get(i).getClass()) return;
+        }
+        for (int i = 0; i < blocks.size(); i++) {
+            RichBlock block = blocks.get(i);
+            RichBlock oldBlock = previous.blocks.get(i);
+            if (block instanceof RichDetailsBlock) {
+                RichDetailsBlock details = (RichDetailsBlock) block;
+                details.open = ((RichDetailsBlock) oldBlock).isOpen();
+                details.arrow.setAnimationProgress(details.isOpen() ? 0f : 1f);
+            } else if (block instanceof RichTextBlockQuote) {
+                RichTextBlockQuote quote = (RichTextBlockQuote) block;
+                quote.prevCollapsed = quote.currentCollapsed = ((RichTextBlockQuote) oldBlock).currentCollapsed;
+            }
+        }
+    }
+
+    public void restoreExpansionState(RichMessageLayout previous) {
+        if (previous == null || messageObject == null || previous.messageObject == null ||
+            messageObject.getId() != previous.messageObject.getId() || messageObject.getDialogId() != previous.messageObject.getDialogId()) return;
+        copyExpansionState(previous);
+        reposition();
+        snapshotForDetailsAnimation();
+    }
+
+    public void copyExpansionStateFrom(RichMessageLayout previous) {
+        if (previous == null || previous == this) return;
+        copyExpansionState(previous);
         reposition();
         snapshotForDetailsAnimation();
     }
@@ -488,6 +524,7 @@ public class RichMessageLayout {
     }
 
     public void reposition() {
+        final int oldHeight = height;
         height = 0;
         minWidth = 0;
         textBlocks.clear();
@@ -543,6 +580,9 @@ public class RichMessageLayout {
         }
         height = y;
         joinedText = joined;
+        if (height != oldHeight && view instanceof PreviewView) {
+            view.requestLayout();
+        }
     }
 
     public String getSelectionHtml(int selStart, int selEnd) {
@@ -701,8 +741,8 @@ public class RichMessageLayout {
         if (details == null || details.isEmpty()) return;
         snapshotForDetailsAnimation();
         for (RichDetailsBlock d : details) {
-            if (d.block.open) continue;
-            d.block.open = true;
+            if (d.isOpen()) continue;
+            d.open = true;
             d.arrow.setAnimationProgressAnimated(0f);
         }
         detailsAnimating = true;
@@ -740,7 +780,7 @@ public class RichMessageLayout {
         this.view = null;
         for (int i = 0; i < blocks.size(); ++i)
             blocks.get(i).detach(view);
-        if (view == cell) {
+        if (view == cell || view instanceof PreviewView) {
             cell = null;
             delegate = null;
         }
@@ -1847,10 +1887,11 @@ public class RichMessageLayout {
     }
 
     private boolean scrollToPageBlockAnchor(int blockIndex) {
-        if (cell == null) return false;
+        final View anchorView = cell != null ? cell : view;
+        if (anchorView == null) return false;
         if (blockIndex < 0 || blockIndex >= blocks.size()) return false;
 
-        ViewParent p = cell.getParent();
+        ViewParent p = anchorView.getParent();
         RecyclerView list = null;
         while (p != null) {
             if (p instanceof RecyclerView) {
@@ -1861,8 +1902,23 @@ public class RichMessageLayout {
         }
         if (list == null) return false;
 
+        final ArrayList<RichDetailsBlock> closedDetails = new ArrayList<>();
+        for (RichDetailsBlock details = blocks.get(blockIndex).parentDetails; details != null; details = details.parentDetails) {
+            if (!details.isOpen()) closedDetails.add(details);
+        }
+        if (!closedDetails.isEmpty()) {
+            openDetails(closedDetails);
+            anchorView.post(() -> {
+                if (cell == anchorView || view == anchorView) scrollToPageBlockAnchor(blockIndex);
+            });
+            return true;
+        }
+
         final int blockY = getBlockTop(blockIndex, null);
-        final int targetInList = cell.getTop() + cell.textY + blockY;
+        final Rect bounds = new Rect();
+        list.offsetDescendantRectToMyCoords(anchorView, bounds);
+        final int textY = cell != null ? cell.textY : anchorView instanceof PreviewView ? ((PreviewView) anchorView).insetTop : 0;
+        final int targetInList = bounds.top + textY + blockY;
         final int delta = targetInList - list.getPaddingTop() - dp(8);
         list.smoothScrollBy(0, delta);
         return true;
@@ -3221,7 +3277,7 @@ public class RichMessageLayout {
             }
             final ChatMessageCell.ChatMessageCellDelegate delegate = root.getDelegate();
             final ChatMessageCell cell = root.getCell();
-            if (delegate != null && cell != null) {
+            if (delegate != null) {
                 if (view != null && !longPress) {
                     view.playSoundEffect(SoundEffectConstants.CLICK);
                 }
@@ -3294,6 +3350,7 @@ public class RichMessageLayout {
             }
         }
         public void onDetachedFromWindow() {
+            cancelLongPress();
             AnimatedEmojiSpan.release(view, animatedEmojiStack);
             animatedEmojiStack = null;
             if (linkCollector != null) {
@@ -3988,6 +4045,7 @@ public class RichMessageLayout {
     public static class RichDetailsBlock extends RichBlock {
 
         public final TL_iv.pageBlockDetails block;
+        private boolean open;
         public final Text title;
         public final Text[] texts;
 
@@ -4059,6 +4117,7 @@ public class RichMessageLayout {
         ) {
             super(root, padding, maxWidth);
             this.block = block;
+            this.open = block.open;
 
             final int textW = Math.max(0, this.maxWidth - dp(TEXT_LEFT_DP) - dp(TEXT_RIGHT_DP));
             this.title = new Text(root, title, textW);
@@ -4068,10 +4127,10 @@ public class RichMessageLayout {
                 ? Theme.key_chat_outArticleDetailsArrow
                 : Theme.key_chat_inArticleDetailsArrow);
             this.arrow = new AnimatedArrowDrawable(color, ARROW_WIDTH_DP, ARROW_HEIGHT_DP, ARROW_STROKE_DP);
-            this.arrow.setAnimationProgress(block.open ? 0f : 1f);
+            this.arrow.setAnimationProgress(open ? 0f : 1f);
         }
 
-        public boolean isOpen() { return block.open; }
+        public boolean isOpen() { return open; }
 
         @Override
         protected void onDraw(Canvas canvas) {
@@ -4204,8 +4263,8 @@ public class RichMessageLayout {
 
         private void toggle() {
             root.snapshotForDetailsAnimation();
-            block.open = !block.open;
-            arrow.setAnimationProgressAnimated(block.open ? 0f : 1f);
+            open = !open;
+            arrow.setAnimationProgressAnimated(open ? 0f : 1f);
 
             root.detailsAnimating = true;
             root.reposition();
@@ -5957,7 +6016,7 @@ public class RichMessageLayout {
         }
 
         public void didPress(ChatMessageCell cell, ChatMessageCell.ChatMessageCellDelegate delegate, boolean longPress) {
-            if (cell == null || delegate == null) {
+            if (delegate == null) {
                 return;
             }
             if (longPress) {
@@ -10092,7 +10151,33 @@ public class RichMessageLayout {
         private MessageObject messageObject;
         private TL_iv.RichMessage richMessage;
 
+        // Used once to seed a new preview; subsequent changes keep the preview's own state.
+        private RichMessageLayout expansionSource;
         private RichMessageLayout layout;
+        private ChatMessageCell.ChatMessageCellDelegate delegate;
+
+        public void setExpansionSource(RichMessageLayout source) {
+            expansionSource = source;
+            applyExpansionSource();
+            requestLayout();
+            invalidate();
+        }
+
+        private void applyExpansionSource() {
+            if (layout != null && expansionSource != null) {
+                layout.copyExpansionStateFrom(expansionSource);
+                expansionSource = null;
+            }
+        }
+
+        public RichMessageLayout getLayout() {
+            return layout;
+        }
+
+        public void setDelegate(ChatMessageCell.ChatMessageCellDelegate delegate) {
+            this.delegate = delegate;
+            if (layout != null) layout.setChatMessageCellDelegate(null, delegate);
+        }
 
         public PreviewView(Context context) {
             this(context, UserConfig.selectedAccount, null);
@@ -10142,11 +10227,13 @@ public class RichMessageLayout {
 
         private TextSelectionHelper.ArticleTextSelectionHelper textSelectionHelper;
         public void setTextSelectionHelper(TextSelectionHelper.ArticleTextSelectionHelper textSelectionHelper) {
+            if (textSelectionLongPressRunnable != null) removeCallbacks(textSelectionLongPressRunnable);
             this.textSelectionHelper = textSelectionHelper;
         }
 
         public void set(TL_iv.RichMessage rich_message) {
             if (richMessage == rich_message) return;
+            if (textSelectionHelper != null) textSelectionHelper.clear(true);
             richMessage = rich_message;
             if (messageObject == null) {
                 final TLRPC.TL_message message = new TLRPC.TL_message();
@@ -10154,7 +10241,10 @@ public class RichMessageLayout {
                 messageObject = new MessageObject(currentAccount, message, false, false);
             }
             messageObject.messageOwner.rich_message = rich_message;
-            if (layout != null) layout.detach(this);
+            if (layout != null) {
+                layout.detach(this);
+                expansionSource = layout;
+            }
             layout = null;
             requestLayout();
             invalidate();
@@ -10168,12 +10258,15 @@ public class RichMessageLayout {
             if (layout != null && !layout.needsUpdate(richMessage, width)) {
                 return;
             }
-            if (layout != null) layout.detach(this);
-            layout = new RichMessageLayout(messageObject, width, null);
+            final RichMessageLayout previous = layout;
+            if (previous != null) previous.detach(this);
+            layout = new RichMessageLayout(messageObject, width, previous);
+            layout.setChatMessageCellDelegate(null, delegate);
             layout.forceTranslationLoading = translationLoading;
             layout.setResourcesProvider(resourcesProvider);
             layout.invalidateAnimatedEmojiInParent = true;
             layout.checkQuoteLine(null, null);
+            applyExpansionSource();
             if (isAttachedToWindow()) {
                 layout.attach(this);
                 layout.updateAnimatedEmojis(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES);
@@ -10251,6 +10344,7 @@ public class RichMessageLayout {
             super.onAttachedToWindow();
             if (layout != null) {
                 layout.attach(this);
+                layout.setChatMessageCellDelegate(null, delegate);
                 layout.updateAnimatedEmojis(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES);
             }
         }
@@ -10258,6 +10352,7 @@ public class RichMessageLayout {
         @Override
         protected void onDetachedFromWindow() {
             super.onDetachedFromWindow();
+            if (textSelectionLongPressRunnable != null) removeCallbacks(textSelectionLongPressRunnable);
             if (layout != null) layout.detach(this);
         }
 

@@ -6,6 +6,7 @@
     <string name="UserRestrictionsSendInline">机器人内容</string>
     <string name="Repeat">复读</string>
     <string name="QuickShare">快速转发</string>
+    <string name="TranslationFloodWait">翻译请求过于频繁，请在 %1$s 后重试。</string>
     <string name="PlaybackCache">播放缓存</string>
     <string name="DownloadPaused">下载已暂停</string>
     <string name="DownloadFailed">下载失败</string>

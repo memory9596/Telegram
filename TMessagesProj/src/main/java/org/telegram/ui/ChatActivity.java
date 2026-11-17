@@ -21768,18 +21768,23 @@ public class ChatActivity extends BaseFragment implements
         if (messageCell == null || targetBlock == null || getParentActivity() == null) return false;
         MessageObject messageObject = messageCell.getMessageObject();
         if (messageObject == null || messageObject.messageOwner == null || messageObject.richLayout == null) return false;
-        final TL_iv.RichMessage richMessage = messageObject.messageOwner.rich_message;
+        return openArticlePhoto(messageObject, messageObject.richLayout, targetBlock);
+    }
+
+    private boolean openArticlePhoto(MessageObject messageObject, RichMessageLayout layout, TL_iv.PageBlock targetBlock) {
+        if (messageObject == null || layout == null || targetBlock == null || getParentActivity() == null) return false;
+        final TL_iv.RichMessage richMessage = layout.richMessage;
         if (richMessage == null) return false;
 
         final ArrayList<TL_iv.PageBlock> pageBlocks = new ArrayList<>();
-        messageObject.richLayout.collectMediaBlocks(pageBlocks);
+        layout.collectMediaBlocks(pageBlocks);
         final int index = pageBlocks.indexOf(targetBlock);
         if (index < 0) return false;
 
         PhotoViewer photoViewer = PhotoViewer.getInstance();
         photoViewer.setParentActivity(this);
         return photoViewer.openPhoto(index,
-            new ChatArticlePageBlocksAdapter(richMessage, pageBlocks, messageObject),
+            new ChatArticlePageBlocksAdapter(richMessage, pageBlocks, messageObject, layout),
             new ChatArticlePhotoViewerProvider(pageBlocks));
     }
 
@@ -21835,11 +21840,13 @@ public class ChatActivity extends BaseFragment implements
         private final TL_iv.RichMessage page;
         private final List<TL_iv.PageBlock> blocks;
         private final MessageObject messageObject;
+        private final RichMessageLayout layout;
 
-        ChatArticlePageBlocksAdapter(TL_iv.RichMessage page, List<TL_iv.PageBlock> blocks, MessageObject messageObject) {
+        ChatArticlePageBlocksAdapter(TL_iv.RichMessage page, List<TL_iv.PageBlock> blocks, MessageObject messageObject, RichMessageLayout layout) {
             this.page = page;
             this.blocks = blocks;
             this.messageObject = messageObject;
+            this.layout = layout;
         }
 
         @Override
@@ -21912,8 +21919,8 @@ public class ChatActivity extends BaseFragment implements
 
         @Override
         public void updateSlideshowCell(TL_iv.PageBlock currentPageBlock) {
-            if (messageObject != null && messageObject.richLayout != null) {
-                messageObject.richLayout.setSlideshowPage(currentPageBlock);
+            if (layout != null) {
+                layout.setSlideshowPage(currentPageBlock);
             }
         }
 
@@ -26571,6 +26578,7 @@ public class ChatActivity extends BaseFragment implements
             if (pinnedMessageObject != null && pinnedMessageObject.getId() == messageObject.getId()) {
                 pinnedMessageObject.messageOwner.translatedText = messageObject.messageOwner.translatedText;
                 pinnedMessageObject.messageOwner.translatedToLanguage = messageObject.messageOwner.translatedToLanguage;
+                pinnedMessageObject.messageOwner.translatedRichMessage = messageObject.messageOwner.translatedRichMessage;
                 if (pinnedMessageObject.updateTranslation(true)) {
                     updatePinnedMessageView(true, 1);
                     updated = true;
@@ -26593,6 +26601,7 @@ public class ChatActivity extends BaseFragment implements
                 if (cellMessageObject.getId() == messageObject.getId()) {
                     cellMessageObject.messageOwner.translatedText = messageObject.messageOwner.translatedText;
                     cellMessageObject.messageOwner.translatedToLanguage = messageObject.messageOwner.translatedToLanguage;
+                    cellMessageObject.messageOwner.translatedRichMessage = messageObject.messageOwner.translatedRichMessage;
                     cellMessageObject.messageOwner.summaryText = messageObject.messageOwner.summaryText;
                     cellMessageObject.messageOwner.translatedSummaryText = messageObject.messageOwner.translatedSummaryText;
                     cellMessageObject.messageOwner.translatedSummaryLanguage = messageObject.messageOwner.translatedSummaryLanguage;
@@ -34041,7 +34050,8 @@ public class ChatActivity extends BaseFragment implements
                         int[] messageIdToTranslate = new int[] { message.getId() };
                         final CharSequence finalMessageText = message.getMessageTextToTranslate(groupedMessages, messageIdToTranslate);
                         Utilities.CallbackReturn<URLSpan, Boolean> onLinkPress = (link) -> {
-                            didPressMessageUrl(link, false, selectedObject, v instanceof ChatMessageCell ? (ChatMessageCell) v : null);
+                            final ChatMessageCell sourceCell = v instanceof ChatMessageCell ? (ChatMessageCell) v : null;
+                            didPressMessageUrl(link, false, message, sourceCell != null && sourceCell.getMessageObject() == message ? sourceCell : null);
                             return true;
                         };
                         TLRPC.InputPeer inputPeer = selectedObject != null && (selectedObject.isPoll() || selectedObject.isVoiceTranscriptionOpen() || selectedObject.isSponsored() || selectedObject.scheduled || chatMode == MODE_QUICK_REPLIES) ? null : getMessagesController().getInputPeer(dialog_id);
@@ -34054,8 +34064,35 @@ public class ChatActivity extends BaseFragment implements
                                 if (selectedObject == null || i >= options.size() || getParentActivity() == null) {
                                     return;
                                 }
+                                final MessageObject sourceMessage = selectedObject;
+                                final ChatMessageCell sourceCell = v instanceof ChatMessageCell ? (ChatMessageCell) v : null;
                                 String toLangValue = fromLang != null && fromLang.equals(toLang) ? toLangDefault : toLang;
                                 TranslateAlert2 alert = TranslateAlert2.showAlert(getParentActivity(), this, currentAccount, inputPeer, messageIdToTranslate[0], fromLang, toLangValue, richMessageToTranslate, noforwardsOrPaidMedia, onLinkPress, () -> dimBehindView(false));
+                                alert.setRichMessageExpansionSource(sourceMessage.richLayout);
+                                alert.setRichMessageDelegate(new ChatMessageCell.ChatMessageCellDelegate() {
+                                    @Override
+                                    public void didPressUrl(ChatMessageCell cell, CharacterStyle url, boolean longPress) {
+                                        didPressMessageUrl(url, longPress, sourceMessage, sourceCell != null && sourceCell.getMessageObject() == sourceMessage ? sourceCell : null);
+                                    }
+
+                                    @Override
+                                    public void didPressBotButton(ChatMessageCell cell, TL_keyboard.KeyboardButtonProto button) {
+                                        if (sourceCell == null || sourceCell.getMessageObject() != sourceMessage) return;
+                                        alert.dismiss();
+                                        getChatMessageCellDelegate().didPressBotButton(sourceCell, button);
+                                    }
+
+                                    @Override
+                                    public void didLongPressBotButton(ChatMessageCell cell, TL_keyboard.KeyboardButtonProto button) {
+                                        if (sourceCell == null || sourceCell.getMessageObject() != sourceMessage) return;
+                                        getChatMessageCellDelegate().didLongPressBotButton(sourceCell, button);
+                                    }
+
+                                    @Override
+                                    public boolean openArticlePhoto(ChatMessageCell cell, TL_iv.PageBlock block) {
+                                        return ChatActivity.this.openArticlePhoto(sourceMessage, alert.getRichMessageLayout(), block);
+                                    }
+                                });
                                 alert.setDimBehind(false);
                                 closeMenu(false);
 
@@ -38557,11 +38594,20 @@ public class ChatActivity extends BaseFragment implements
         final MessageObject messageObject = cell.getMessageObject();
         if (messageObject == null || messageObject.messageOwner == null) return;
 
+        final TL_iv.RichMessage source = messageObject.messageOwner.rich_message;
         final int messageId = messageObject.getId();
-        if (progressDialogAtMessageId == messageId && progressDialogAtMessageType == PROGRESS_FULL_ARTICLE) return;
+        if (progressDialogAtMessageId == messageId && progressDialogAtMessageType == PROGRESS_FULL_ARTICLE) {
+            return;
+        }
         final long dialogId = messageObject.getDialogId();
+        if (source != null && !source.part) {
+            applyFullRichMessageLocally(cell, messageObject, source);
+            return;
+        }
         final TLRPC.InputPeer peer = getMessagesController().getInputPeer(dialogId);
-        if (peer == null) return;
+        if (peer == null) {
+            return;
+        }
 
         final TL_iv.getRichMessage req = new TL_iv.getRichMessage();
         req.peer = peer;
@@ -38610,7 +38656,7 @@ public class ChatActivity extends BaseFragment implements
             TL_iv.RichMessage full = null;
             for (int i = 0; i < res.messages.size(); ++i) {
                 final TLRPC.Message m = res.messages.get(i);
-                if (m != null && m.rich_message != null) {
+                if (m != null && m.id == messageId && MessageObject.getDialogId(m) == dialogId && m.rich_message != null && !m.rich_message.part) {
                     full = m.rich_message;
                     break;
                 }
@@ -38621,12 +38667,15 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void applyFullRichMessageLocally(ChatMessageCell cell, MessageObject messageObject, TL_iv.RichMessage richMessage) {
-        if (messageObject == null || messageObject.messageOwner == null || richMessage == null) return;
+        if (messageObject == null || messageObject.messageOwner == null || richMessage == null || richMessage.part) return;
         messageObject.messageOwner.rich_message = richMessage;
+        // Keep the last successful preview while the full translation loads or fails.
+        messageObject.updateTranslation();
         messageObject.richLayout = null;
-        if (chatMessageCellDelegate != null && cell != null) {
+        if (chatMessageCellDelegate != null && cell != null && cell.getMessageObject() == messageObject) {
             chatMessageCellDelegate.forceUpdate(cell, true, true);
         }
+        getMessagesController().getTranslateController().checkTranslation(messageObject, true);
     }
 
     private void processExternalUrl(int type, String url, CharacterStyle span, ChatMessageCell cell, boolean forceAlert, boolean forceNoIV) {

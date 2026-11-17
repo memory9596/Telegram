@@ -6,6 +6,7 @@
     <string name="UserRestrictionsSendInline">Send Inline Content</string>
     <string name="Repeat">Repeat</string>
     <string name="QuickShare">Quick Share</string>
+    <string name="TranslationFloodWait">Too many translation requests. Try again in %1$s.</string>
     <string name="PlaybackCache">Playback cache</string>
     <string name="DownloadPaused">Download paused</string>
     <string name="DownloadFailed">Download failed</string>
