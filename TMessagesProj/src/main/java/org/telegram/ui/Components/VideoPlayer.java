@@ -1045,6 +1045,25 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         return getAutoQuality(videoQualities, message);
     }
 
+    private boolean isSameNonHlsSource(VideoUri videoUri) {
+        if (currentStreamIsHls || currentQualityUri == null || videoUri == null) {
+            return false;
+        }
+        if (currentQualityUri == videoUri) {
+            return true;
+        }
+        return currentQualityUri.uri != null && currentQualityUri.uri.equals(videoUri.uri)
+                && currentQualityUri.fileVideoOffset == videoUri.fileVideoOffset;
+    }
+
+    private void setMediaSourceForQuality(MediaSource mediaSource, boolean start, long lastPosition) {
+        if (!start) {
+            player.setMediaSource(mediaSource, Math.max(0, lastPosition));
+        } else {
+            player.setMediaSource(mediaSource, false);
+        }
+    }
+
     private void setSelectedQuality(boolean start, Quality quality) {
         if (player == null) return;
 
@@ -1074,30 +1093,36 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             final Quality original = getOriginalQuality();
             if (original != null) for (VideoUri uri : original.uris) uri.updateCached(true);
             if (original != null && original.uris.size() == 1 && original.uris.get(0).isCached()) {
-                currentStreamIsHls = false;
                 autoIsOriginal = true;
                 quality = original;
                 videoQualityToSelect = quality;
-                player.setMediaSource(mediaSourceFromUri(quality.getDownloadUri(), "other"), false);
-                reset = true;
+                VideoUri downloadUri = quality.getDownloadUri();
+                if (start || !isSameNonHlsSource(downloadUri)) {
+                    currentStreamIsHls = false;
+                    setMediaSourceForQuality(mediaSourceFromUri(downloadUri, "other"), start, lastPosition);
+                    reset = true;
+                }
             } else if (currentStreamIsHls || hlsManifest != null) {
                 autoIsOriginal = false;
                 trackSelector.setParameters(trackSelector.getParameters().buildUpon().clearOverrides().build());
                 if (!currentStreamIsHls) {
                     currentStreamIsHls = true;
                     currentQualityUri = null;
-                    player.setMediaSource(mediaSourceFromUri(hlsManifest, 0, "hls"), false);
+                    setMediaSourceForQuality(mediaSourceFromUri(hlsManifest, 0, "hls"), start, lastPosition);
                     reset = true;
                 }
             } else {
                 quality = getHighestQuality(true);
                 if (quality == null) quality = getHighestQuality(false);
                 if (quality == null || quality.uris.isEmpty()) return;
-                currentStreamIsHls = false;
                 videoQualityToSelect = quality;
                 autoIsOriginal = quality.original;
-                player.setMediaSource(mediaSourceFromUri(quality.getDownloadUri(), "other"), false);
-                reset = true;
+                VideoUri downloadUri = quality.getDownloadUri();
+                if (start || !isSameNonHlsSource(downloadUri)) {
+                    currentStreamIsHls = false;
+                    setMediaSourceForQuality(mediaSourceFromUri(downloadUri, "other"), start, lastPosition);
+                    reset = true;
+                }
             }
         } else {
             autoIsOriginal = false;
@@ -1109,14 +1134,16 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
                 hlsManifest = makeManifest(videoQualities);
             }
             if (!useHls || !currentStreamIsHls && hlsManifest == null || trackSelector.getCurrentMappedTrackInfo() == null) {
-                currentStreamIsHls = false;
-                player.setMediaSource(mediaSourceFromUri(downloadUri, "other"), false);
-                reset = true;
+                if (start || !isSameNonHlsSource(downloadUri)) {
+                    currentStreamIsHls = false;
+                    setMediaSourceForQuality(mediaSourceFromUri(downloadUri, "other"), start, lastPosition);
+                    reset = true;
+                }
             } else {
                 if (!currentStreamIsHls) {
                     currentStreamIsHls = true;
                     currentQualityUri = null;
-                    player.setMediaSource(mediaSourceFromUri(hlsManifest, 0, "hls"), false);
+                    setMediaSourceForQuality(mediaSourceFromUri(hlsManifest, 0, "hls"), start, lastPosition);
                     reset = true;
                 }
                 TrackSelectionParameters.Builder selector = trackSelector.getParameters().buildUpon().clearOverrides();
@@ -1129,20 +1156,23 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             }
         }
 
+        if (!reset) {
+            // Track changes may not render another first frame to clear the fallback.
+            fallbackPosition = C.TIME_UNSET;
+            fallbackDuration = C.TIME_UNSET;
+        }
+
         if (onQualitySelectedListener != null && quality != null) onQualitySelectedListener.run(quality);
 
         if (reset) {
             player.prepare();
-            if (!start) {
-                player.seekTo(lastPosition);
-                if (lastPlaying) {
-                    player.play();
-                }
-            }
-            if (onQualityChangeListener != null) {
-                AndroidUtilities.runOnUIThread(onQualityChangeListener);
+            if (!start && lastPlaying) {
+                player.play();
             }
             activePlayers.add(playerId);
+        }
+        if (onQualityChangeListener != null) {
+            AndroidUtilities.runOnUIThread(onQualityChangeListener);
         }
     }
 
