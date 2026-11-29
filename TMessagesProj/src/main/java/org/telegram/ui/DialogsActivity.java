@@ -3630,10 +3630,13 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     } else {
                         ArrayList<MessagesController.DialogFilter> dialogFilters = getMessagesController().getDialogFilters();
                         final int index = tabView.getId();
-                        if (dialogFilters != null && index >= 0 && index < dialogFilters.size()) {
-                            dialogFilter = dialogFilters.get(tabView.getId());
-                        } else {
-                            dialogFilter = null;
+                        if (dialogFilters == null || index < 0 || index >= dialogFilters.size()) {
+                            return false;
+                        }
+                        dialogFilter = dialogFilters.get(index);
+                        if (dialogFilter == null || dialogFilter.isDefault() ||
+                                filterTabsView.getListView().getChildItemId(tabView) != dialogFilter.localId) {
+                            return false;
                         }
                     }
 
@@ -3737,6 +3740,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                             .add(R.drawable.msg_edit, defaultTab ? LocaleController.getString(R.string.FilterEditAll) : LocaleController.getString(R.string.FilterEdit), () -> {
                                 presentFragment(defaultTab ? new FiltersSetupActivity() : new FilterCreateActivity(dialogFilter));
                             })
+                            .addIf(defaultTab, R.drawable.msg_download, LocaleController.getString(R.string.FetchChats),
+                                    () -> getMessagesController().getDialogFetchManager().fetchChats())
+                            .addIf(defaultTab, R.drawable.msg_pinnedlist, LocaleController.getString(R.string.FetchPinnedChats),
+                                    () -> getMessagesController().getDialogFetchManager().fetchPins())
+                            .addIf(!defaultTab && dialogFilter != null, R.drawable.msg_retry, LocaleController.getString(R.string.ReloadThisFolder),
+                                    () -> getMessagesController().getDialogFetchManager().reloadFolder(dialogFilter.id))
                             .addIf(dialogFilter != null && !dialogs.isEmpty(), muteAll ? R.drawable.msg_mute : R.drawable.msg_unmute, muteAll ? LocaleController.getString(R.string.FilterMuteAll) : LocaleController.getString(R.string.FilterUnmuteAll), () -> {
                                 int count = 0;
                                 for (int i = 0; i < dialogs.size(); ++i) {
