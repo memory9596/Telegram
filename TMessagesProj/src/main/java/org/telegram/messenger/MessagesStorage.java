@@ -102,6 +102,8 @@ public class MessagesStorage extends BaseController {
 
     private final ArrayList<MessagesController.DialogFilter> dialogFilters = new ArrayList<>();
     private final SparseArray<MessagesController.DialogFilter> dialogFiltersMap = new SparseArray<>();
+    // The diff edits cached objects before optional peer hydration and the SQLite writes.
+    private boolean remoteFilterDiffIncomplete;
     private final LongSparseArray<Boolean> unknownDialogsIds = new LongSparseArray<>();
     private int mainUnreadCount;
     private int archiveUnreadCount;
@@ -3607,6 +3609,14 @@ public class MessagesStorage extends BaseController {
     private LongSparseArray<Integer> dialogsWithUnread = new LongSparseArray<>();
 
     private void calcUnreadCounters(boolean apply) {
+        try {
+            calcFilterUnreadCounters(apply);
+        } catch (Exception e) {
+            checkSQLException(e);
+        }
+    }
+
+    private void calcFilterUnreadCounters(boolean apply) throws Exception {
         SQLiteCursor cursor = null;
         try {
             for (int a = 0; a < 2; a++) {
@@ -4024,8 +4034,6 @@ public class MessagesStorage extends BaseController {
                     }
                 }
             }
-        } catch (Exception e) {
-            checkSQLException(e);
         } finally {
             if (cursor != null) {
                 cursor.dispose();
@@ -4033,22 +4041,66 @@ public class MessagesStorage extends BaseController {
         }
     }
 
-    private void saveDialogFilterInternal(MessagesController.DialogFilter filter, boolean atBegin, boolean peers) {
-        SQLitePreparedStatement state = null;
-        try {
-            if (!dialogFilters.contains(filter)) {
-                if (atBegin) {
-                    if (dialogFilters.get(0).isDefault()) {
-                        dialogFilters.add(1, filter);
-                    } else {
-                        dialogFilters.add(0, filter);
-                    }
+    private void saveDialogFilterInternal(MessagesController.DialogFilter filter, boolean atBegin, boolean peers) throws Exception {
+        if (!dialogFilters.contains(filter)) {
+            if (atBegin) {
+                if (dialogFilters.get(0).isDefault()) {
+                    dialogFilters.add(1, filter);
                 } else {
-                    dialogFilters.add(filter);
+                    dialogFilters.add(0, filter);
                 }
-                dialogFiltersMap.put(filter.id, filter);
+            } else {
+                dialogFilters.add(filter);
             }
+            dialogFiltersMap.put(filter.id, filter);
+        }
+        writeDialogFilter(database, filter, peers);
+    }
 
+    static void collectFilterForSave(SQLiteDatabase database, MessagesController.DialogFilter filter, boolean changed, ArrayList<MessagesController.DialogFilter> filtersToSave) throws SQLiteException {
+        // UI and storage share a mutable filter. Compare with the pins that a cold start
+        // will read, including ranks when the same peers have just been reordered.
+        if (changed || !storedFilterPinsMatch(database, filter)) {
+            filtersToSave.add(filter);
+        }
+    }
+
+    private static boolean storedFilterPinsMatch(SQLiteDatabase database, MessagesController.DialogFilter filter) throws SQLiteException {
+        SQLiteCursor cursor = database.queryFinalized("SELECT peer, pin FROM dialog_filter_pin_v2 WHERE id = ? AND pin != ?", filter.id, Integer.MIN_VALUE);
+        try {
+            int count = 0;
+            while (cursor.next()) {
+                if (filter.pinnedDialogs.get(cursor.longValue(0), Integer.MIN_VALUE) != cursor.intValue(1)) {
+                    return false;
+                }
+                count++;
+            }
+            return count == filter.pinnedDialogs.size();
+        } finally {
+            cursor.dispose();
+        }
+    }
+
+    private static void stepFilterWrite(SQLitePreparedStatement state) throws SQLiteException {
+        if (state.step() < 0) {
+            throw new SQLiteException("database is locked");
+        }
+    }
+
+    private static void executeFilterWrite(SQLiteDatabase database, String sql) throws SQLiteException {
+        SQLitePreparedStatement state = database.executeFast(sql);
+        try {
+            stepFilterWrite(state);
+        } finally {
+            state.dispose();
+        }
+    }
+
+    static void writeDialogFilter(SQLiteDatabase database, MessagesController.DialogFilter filter, boolean peers) throws Exception {
+        // Never commit an empty or partial pin list if replacement fails after DELETE.
+        SQLitePreparedStatement state = null;
+        executeFilterWrite(database, "SAVEPOINT write_dialog_filter");
+        try {
             state = database.executeFast("REPLACE INTO dialog_filter VALUES(?, ?, ?, ?, ?, ?, ?, ?)");
             state.bindInteger(1, filter.id);
             state.bindInteger(2, filter.order);
@@ -4059,17 +4111,19 @@ public class MessagesStorage extends BaseController {
             final Vector<TLRPC.MessageEntity> entitiesVector = new Vector<>(TLRPC.MessageEntity::TLdeserialize);
             entitiesVector.objects.addAll(filter.entities);
             final NativeByteBuffer entitiesBuffer = new NativeByteBuffer(entitiesVector.getObjectSize());
-            entitiesVector.serializeToStream(entitiesBuffer);
-            state.bindByteBuffer(7, entitiesBuffer);
-            state.bindInteger(8, filter.title_noanimate ? 1 : 0);
-            state.step();
-            state.dispose();
-            entitiesBuffer.reuse();
-            state = null;
+            try {
+                entitiesVector.serializeToStream(entitiesBuffer);
+                state.bindByteBuffer(7, entitiesBuffer);
+                state.bindInteger(8, filter.title_noanimate ? 1 : 0);
+                stepFilterWrite(state);
+            } finally {
+                state.dispose();
+                state = null;
+                entitiesBuffer.reuse();
+            }
             if (peers) {
-                database.executeFast("DELETE FROM dialog_filter_ep WHERE id = " + filter.id).stepThis().dispose();
-                database.executeFast("DELETE FROM dialog_filter_pin_v2 WHERE id = " + filter.id).stepThis().dispose();
-                database.beginTransaction();
+                executeFilterWrite(database, "DELETE FROM dialog_filter_ep WHERE id = " + filter.id);
+                executeFilterWrite(database, "DELETE FROM dialog_filter_pin_v2 WHERE id = " + filter.id);
                 state = database.executeFast("REPLACE INTO dialog_filter_pin_v2 VALUES(?, ?, ?)");
                 for (int a = 0, N = filter.alwaysShow.size(); a < N; a++) {
                     long key = filter.alwaysShow.get(a);
@@ -4077,7 +4131,7 @@ public class MessagesStorage extends BaseController {
                     state.bindInteger(1, filter.id);
                     state.bindLong(2, key);
                     state.bindInteger(3, filter.pinnedDialogs.get(key, Integer.MIN_VALUE));
-                    state.step();
+                    stepFilterWrite(state);
                 }
                 for (int a = 0, N = filter.pinnedDialogs.size(); a < N; a++) {
                     long key = filter.pinnedDialogs.keyAt(a);
@@ -4088,7 +4142,7 @@ public class MessagesStorage extends BaseController {
                     state.bindInteger(1, filter.id);
                     state.bindLong(2, key);
                     state.bindInteger(3, filter.pinnedDialogs.valueAt(a));
-                    state.step();
+                    stepFilterWrite(state);
                 }
                 state.dispose();
                 state = null;
@@ -4098,18 +4152,21 @@ public class MessagesStorage extends BaseController {
                     state.requery();
                     state.bindInteger(1, filter.id);
                     state.bindLong(2, filter.neverShow.get(a));
-                    state.step();
+                    stepFilterWrite(state);
                 }
                 state.dispose();
                 state = null;
-                database.commitTransaction();
             }
+            executeFilterWrite(database, "RELEASE write_dialog_filter");
         } catch (Exception e) {
-            checkSQLException(e);
-        } finally {
-            if (database != null) {
-                database.commitTransaction();
+            try {
+                executeFilterWrite(database, "ROLLBACK TO write_dialog_filter");
+                executeFilterWrite(database, "RELEASE write_dialog_filter");
+            } catch (SQLiteException rollbackError) {
+                e.addSuppressed(rollbackError);
             }
+            throw e;
+        } finally {
             if (state != null) {
                 state.dispose();
             }
@@ -4138,9 +4195,14 @@ public class MessagesStorage extends BaseController {
         return array;
     }
 
-    public void checkLoadedRemoteFilters(ArrayList<TLGen_DialogFilter> vector, Runnable onDone) {
+    void checkLoadedRemoteFilters(ArrayList<TLGen_DialogFilter> vector, MessagesController.RemoteFilterLoad load) {
         storageQueue.postRunnable(() -> {
+            if (!load.isActive()) {
+                return;
+            }
             try {
+                final boolean repair = remoteFilterDiffIncomplete;
+                remoteFilterDiffIncomplete = true;
                 SparseArray<MessagesController.DialogFilter> filtersToDelete = new SparseArray<>();
                 for (int a = 0, N = dialogFilters.size(); a < N; a++) {
                     MessagesController.DialogFilter filter = dialogFilters.get(a);
@@ -4196,8 +4258,8 @@ public class MessagesStorage extends BaseController {
                     MessagesController.DialogFilter filter = dialogFiltersMap.get(newFilter.id);
                     if (filter != null) {
                         filtersToDelete.remove(newFilter.id);
-                        boolean changed = false;
-                        boolean unreadChanged = false;
+                        boolean changed = repair;
+                        boolean unreadChanged = repair;
                         if (!TextUtils.equals(filter.name, newFilter.title.text) || !MediaDataController.entitiesEqual(filter.entities, newFilter.title.entities)) {
                             changed = true;
                             filter.name = newFilter.title.text;
@@ -4283,7 +4345,7 @@ public class MessagesStorage extends BaseController {
                             }
                             filter.pinnedDialogs.put(id, index);
                             existingIds.remove(id);
-                            if (!existingDialogsIds.remove(id)) {
+                            if (!existingDialogsIds.remove(id) || repair) {
                                 changed = true;
                                 if (!dialogsToLoadMap.containsKey(id)) {
                                     dialogsToLoad.add(id);
@@ -4335,9 +4397,7 @@ public class MessagesStorage extends BaseController {
                             filterDialogRemovals.put(filter.id, existingDialogsIds);
                             changed = true;
                         }
-                        if (changed) {
-                            filtersToSave.add(filter);
-                        }
+                        collectFilterForSave(database, filter, changed, filtersToSave);
                         if (unreadChanged) {
                             filtersUnreadCounterReset.add(filter.id);
                         }
@@ -4363,7 +4423,7 @@ public class MessagesStorage extends BaseController {
                                     if (!filter.alwaysShow.contains(id)) {
                                         filter.alwaysShow.add(id);
                                     }
-                                    filter.pinnedDialogs.put(id, filter.pinnedDialogs.size() + 1);
+                                    filter.pinnedDialogs.put(id, filter.pinnedDialogs.size());
                                     if (!dialogsToLoadMap.containsKey(id)) {
                                         dialogsToLoad.add(id);
                                         dialogsToLoadMap.put(id, peer);
@@ -4428,19 +4488,28 @@ public class MessagesStorage extends BaseController {
                 }
 
                 if (usersToLoadMap.isEmpty() && chatsToLoadMap.isEmpty() && dialogsToLoadMap.isEmpty()) {
-                    processLoadedFilterPeersInternal(dialogs, null, users, chats, filtersToSave, filtersToDelete, filtersOrder, filterDialogRemovals, filtersUnreadCounterReset, onDone);
+                    processLoadedFilterPeersInternal(dialogs, null, users, chats, filtersToSave, filtersToDelete, filtersOrder, filterDialogRemovals, filtersUnreadCounterReset, load);
                 } else {
-                    getMessagesController().loadFilterPeers(dialogsToLoadMap, usersToLoadMap, chatsToLoadMap, dialogs, new TLGen_messages_Dialogs_dialogs(), users, chats, filtersToSave, filtersToDelete, filtersOrder, filterDialogRemovals, filtersUnreadCounterReset, onDone);
+                    getMessagesController().loadFilterPeers(dialogsToLoadMap, usersToLoadMap, chatsToLoadMap, dialogs, new TLGen_messages_Dialogs_dialogs(), users, chats, filtersToSave, filtersToDelete, filtersOrder, filterDialogRemovals, filtersUnreadCounterReset, load);
                 }
             } catch (Exception e) {
+                load.fail();
                 checkSQLException(e);
             }
         });
     }
 
-    private void processLoadedFilterPeersInternal(TLGen_messages_Dialogs pinnedDialogs, TLGen_messages_Dialogs pinnedRemoteDialogs, ArrayList<TLGen_User> users, ArrayList<TLGen_Chat> chats, ArrayList<MessagesController.DialogFilter> filtersToSave, SparseArray<MessagesController.DialogFilter> filtersToDelete, ArrayList<Integer> filtersOrder, HashMap<Integer, HashSet<Long>> filterDialogRemovals, HashSet<Integer> filtersUnreadCounterReset, Runnable onDone) {
+    private void processLoadedFilterPeersInternal(TLGen_messages_Dialogs pinnedDialogs, TLGen_messages_Dialogs pinnedRemoteDialogs, ArrayList<TLGen_User> users, ArrayList<TLGen_Chat> chats, ArrayList<MessagesController.DialogFilter> filtersToSave, SparseArray<MessagesController.DialogFilter> filtersToDelete, ArrayList<Integer> filtersOrder, HashMap<Integer, HashSet<Long>> filterDialogRemovals, HashSet<Integer> filtersUnreadCounterReset, MessagesController.RemoteFilterLoad load) throws Exception {
         boolean anythingChanged = false;
-        putUsersAndChats(users, chats, true, false);
+        if (!users.isEmpty() || !chats.isEmpty()) {
+            database.beginTransaction();
+            try {
+                putUsersInternal(users);
+                putChatsInternal(chats);
+            } finally {
+                database.commitTransaction();
+            }
+        }
         for (int a = 0, N = filtersToDelete.size(); a < N; a++) {
             deleteDialogFilterInternal(filtersToDelete.valueAt(a));
             anythingChanged = true;
@@ -4486,37 +4555,54 @@ public class MessagesStorage extends BaseController {
                 }
                 return 0;
             });
-            saveDialogFiltersOrderInternal();
+            writeDialogFiltersOrder();
         }
         int remote = anythingChanged ? 1 : 2;
-        calcUnreadCounters(true);
-        getMessagesController().processLoadedDialogFilters(new ArrayList<>(dialogFilters), pinnedDialogs, pinnedRemoteDialogs, users, chats, null, remote, onDone);
+        calcFilterUnreadCounters(true);
+        remoteFilterDiffIncomplete = false;
+        getMessagesController().processLoadedDialogFilters(new ArrayList<>(dialogFilters), pinnedDialogs, pinnedRemoteDialogs, users, chats, null, remote, load);
     }
 
-    protected void processLoadedFilterPeers(TLGen_messages_Dialogs pinnedDialogs, TLGen_messages_Dialogs pinnedRemoteDialogs, ArrayList<TLGen_User> users, ArrayList<TLGen_Chat> chats, ArrayList<MessagesController.DialogFilter> filtersToSave, SparseArray<MessagesController.DialogFilter> filtersToDelete, ArrayList<Integer> filtersOrder, HashMap<Integer, HashSet<Long>> filterDialogRemovals, HashSet<Integer> filtersUnreadCounterReset, Runnable onDone) {
-        storageQueue.postRunnable(() -> processLoadedFilterPeersInternal(pinnedDialogs, pinnedRemoteDialogs, users, chats, filtersToSave, filtersToDelete, filtersOrder, filterDialogRemovals, filtersUnreadCounterReset, onDone));
+    protected void processLoadedFilterPeers(TLGen_messages_Dialogs pinnedDialogs, TLGen_messages_Dialogs pinnedRemoteDialogs, ArrayList<TLGen_User> users, ArrayList<TLGen_Chat> chats, ArrayList<MessagesController.DialogFilter> filtersToSave, SparseArray<MessagesController.DialogFilter> filtersToDelete, ArrayList<Integer> filtersOrder, HashMap<Integer, HashSet<Long>> filterDialogRemovals, HashSet<Integer> filtersUnreadCounterReset, MessagesController.RemoteFilterLoad load) {
+        storageQueue.postRunnable(() -> {
+            if (!load.isActive()) {
+                return;
+            }
+            try {
+                processLoadedFilterPeersInternal(pinnedDialogs, pinnedRemoteDialogs, users, chats, filtersToSave, filtersToDelete, filtersOrder, filterDialogRemovals, filtersUnreadCounterReset, load);
+            } catch (Exception e) {
+                load.fail();
+                checkSQLException(e);
+            }
+        });
     }
 
-    private void deleteDialogFilterInternal(MessagesController.DialogFilter filter) {
-        try {
-            dialogFilters.remove(filter);
-            dialogFiltersMap.remove(filter.id);
-            database.executeFast("DELETE FROM dialog_filter WHERE id = " + filter.id).stepThis().dispose();
-            database.executeFast("DELETE FROM dialog_filter_ep WHERE id = " + filter.id).stepThis().dispose();
-            database.executeFast("DELETE FROM dialog_filter_pin_v2 WHERE id = " + filter.id).stepThis().dispose();
-            database.executeFast("DELETE FROM dialog_filter_cache WHERE filter_id = " + filter.id).stepThis().dispose();
-        } catch (Exception e) {
-            checkSQLException(e);
-        }
+    private void deleteDialogFilterInternal(MessagesController.DialogFilter filter) throws SQLiteException {
+        database.executeFast("DELETE FROM dialog_filter WHERE id = " + filter.id).stepThis().dispose();
+        database.executeFast("DELETE FROM dialog_filter_ep WHERE id = " + filter.id).stepThis().dispose();
+        database.executeFast("DELETE FROM dialog_filter_pin_v2 WHERE id = " + filter.id).stepThis().dispose();
+        database.executeFast("DELETE FROM dialog_filter_cache WHERE filter_id = " + filter.id).stepThis().dispose();
+        dialogFilters.remove(filter);
+        dialogFiltersMap.remove(filter.id);
     }
 
     public void deleteDialogFilter(MessagesController.DialogFilter filter) {
-        storageQueue.postRunnable(() -> deleteDialogFilterInternal(filter));
+        storageQueue.postRunnable(() -> {
+            try {
+                deleteDialogFilterInternal(filter);
+            } catch (Exception e) {
+                checkSQLException(e);
+            }
+        });
     }
 
     public void saveDialogFilter(MessagesController.DialogFilter filter, boolean atBegin, boolean peers) {
         storageQueue.postRunnable(() -> {
-            saveDialogFilterInternal(filter, atBegin, peers);
+            try {
+                saveDialogFilterInternal(filter, atBegin, peers);
+            } catch (Exception e) {
+                checkSQLException(e);
+            }
             calcUnreadCounters(false);
             AndroidUtilities.runOnUIThread(() -> {
                 ArrayList<MessagesController.DialogFilter> filters = getMessagesController().dialogFilters;
@@ -4531,6 +4617,14 @@ public class MessagesStorage extends BaseController {
     }
 
     public void saveDialogFiltersOrderInternal() {
+        try {
+            writeDialogFiltersOrder();
+        } catch (Exception e) {
+            checkSQLException(e);
+        }
+    }
+
+    private void writeDialogFiltersOrder() throws SQLiteException {
         SQLitePreparedStatement state = null;
         try {
             state = database.executeFast("UPDATE dialog_filter SET ord = ?, flags = ? WHERE id = ?");
@@ -4544,8 +4638,6 @@ public class MessagesStorage extends BaseController {
             }
             state.dispose();
             state = null;
-        } catch (Exception e) {
-            checkSQLException(e);
         } finally {
             if (state != null) {
                 state.dispose();
@@ -18848,7 +18940,10 @@ public class MessagesStorage extends BaseController {
                 for (int a = 0; a < dialogs.dialogs.size(); a++) {
                     TLGen_Dialog dialog = dialogs.dialogs.get(a);
                     boolean exists = false;
+                    int storedPinnedNum = 0;
+                    boolean keepDialogRow = false;
                     DialogObject.initDialog(dialog);
+                    TLRPC.Message message = new_dialogMessage.get(dialog.id);
                     unknownDialogsIds.remove(dialog.id);
 
                     if (check == 1) {
@@ -18870,20 +18965,52 @@ public class MessagesStorage extends BaseController {
                         cursor.dispose();
                         cursor = null;
                     } else if (check == 3) {
-                        int mid = 0;
-                        cursor = database.queryFinalized("SELECT last_mid FROM dialogs WHERE did = " + dialog.id);
-                        if (cursor.next()) {
-                            mid = cursor.intValue(0);
+                        if (message != null && message.id != dialog.top_message) {
+                            // Album members can have the same date. Persist the actual top.
+                            message = null;
+                            for (TLRPC.Message candidate : dialogs.messages) {
+                                if (candidate.id == dialog.top_message && MessageObject.getDialogId(candidate) == dialog.id) {
+                                    message = candidate;
+                                    break;
+                                }
+                            }
+                        }
+                        cursor = database.queryFinalized("SELECT last_mid, date, inbox_max, outbox_max, pts, folder_id, pinned, unread_count FROM dialogs WHERE did = " + dialog.id);
+                        exists = cursor.next();
+                        boolean stale = false;
+                        boolean moved = false;
+                        if (exists) {
+                            int mid = cursor.intValue(0);
+                            int inbox = cursor.intValue(2);
+                            int pts = cursor.intValue(4);
+                            // Recovery is not a history refresh. Keep pending sends and known
+                            // state when the lookup is incomplete or predates the stored row.
+                            stale = mid < 0 || dialog.top_message < mid || message == null || message.date <= 0 ||
+                                    message.date < cursor.intValue(1) || dialog.read_inbox_max_id < inbox ||
+                                    dialog.read_outbox_max_id < cursor.intValue(3) || dialog.pts < pts ||
+                                    dialog.unread_count < cursor.intValue(7) && dialog.read_inbox_max_id == inbox && dialog.pts == pts;
+                            keepDialogRow = dialog.top_message == mid;
+                            moved = dialog.folder_id != cursor.intValue(5);
+                            storedPinnedNum = moved ? 0 : cursor.intValue(6);
                         }
                         cursor.dispose();
                         cursor = null;
-                        if (mid < 0) {
+                        if (stale) {
                             continue;
+                        }
+                        if (keepDialogRow) {
+                            if (moved) {
+                                database.executeFast("UPDATE dialogs SET folder_id = " + dialog.folder_id + ", pinned = 0 WHERE did = " + dialog.id).stepThis().dispose();
+                            }
+                            // Fill a missing message without replacing the existing dialog or
+                            // wiping local message columns on a repeated recovery request.
+                            if (database.executeInt("SELECT 1 FROM messages_v2 WHERE uid = ? AND mid = ?", dialog.id, dialog.top_message) != null) {
+                                continue;
+                            }
                         }
                     }
                     int messageDate = 0;
 
-                    TLRPC.Message message = new_dialogMessage.get(dialog.id);
                     if (message != null) {
                         messageDate = Math.max(message.date, messageDate);
 
@@ -18981,14 +19108,17 @@ public class MessagesStorage extends BaseController {
                             state_polls.step();
                         }
 
-                        if (exists) {
+                        if (!exists) {
+                            createFirstHoles(dialog.id, state_holes, state_media_holes, message.id, 0);
+                        } else if (check != 3) {
                             closeHolesInTable("messages_holes", dialog.id, message.id, message.id, 0);
                             closeHolesInMedia(dialog.id, message.id, message.id, -1, 0);
-                        } else {
-                            createFirstHoles(dialog.id, state_holes, state_media_holes, message.id, 0);
                         }
                     }
 
+                    if (keepDialogRow) {
+                        continue;
+                    }
                     state_dialogs.requery();
                     state_dialogs.bindLong(1, dialog.id);
                     state_dialogs.bindInteger(2, dialog instanceof TLGen_Dialog_dialogCommunity ? dialog.last_message_date : messageDate);
@@ -19000,7 +19130,7 @@ public class MessagesStorage extends BaseController {
                     state_dialogs.bindInteger(8, dialog.unread_mentions_count);
                     state_dialogs.bindInteger(9, dialog.pts);
                     state_dialogs.bindInteger(10, 0);
-                    state_dialogs.bindInteger(11, dialog.pinnedNum);
+                    state_dialogs.bindInteger(11, check == 3 && exists ? storedPinnedNum : dialog.pinnedNum);
                     int flags = 0;
                     if (dialog.unread_mark) {
                         flags |= 1;
@@ -19451,11 +19581,18 @@ public class MessagesStorage extends BaseController {
     }
 
     public void putDialogs(TLGen_messages_Dialogs dialogs, int check) {
+        putDialogs(dialogs, check, true);
+    }
+
+    void putDialogs(TLGen_messages_Dialogs dialogs, int check, boolean reloadUnreadMessages) {
         if (dialogs.dialogs.isEmpty()) {
             return;
         }
         storageQueue.postRunnable(() -> {
             putDialogsInternal(dialogs, check);
+            if (!reloadUnreadMessages) {
+                return;
+            }
             try {
                 loadUnreadMessages();
             } catch (Exception e) {
