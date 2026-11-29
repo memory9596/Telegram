@@ -21,4 +21,14 @@
     <string name="RemoveDownloadTasksMessage">Unfinished tasks will be cancelled and the selected entries removed from the download list. Downloaded and saved files will be kept.</string>
     <string name="Current">Current</string>
     <string name="PhotoQuality">Photo Quality</string>
+    <string name="FetchChats">Fetch Chat List</string>
+    <string name="FetchPinnedChats">Fetch Pinned Chats</string>
+    <string name="ReloadThisFolder">Reload folder</string>
+    <string name="DialogFetchUpdating">Updating chats</string>
+    <string name="DialogFetchUpdated">Chats updated</string>
+    <string name="DialogFetchFailed">Chat update failed</string>
+    <string name="DialogFetchProcessed">Chats processed: %1$d</string>
+    <string name="DialogFetchCategories">Chat types: %1$s</string>
+    <string name="DialogFetchCategorySeparator">, </string>
+    <string name="DialogFetchReused">Reused recent sync results</string>
 </resources>
