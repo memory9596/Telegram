@@ -2310,7 +2310,11 @@ public class ImageLoader {
 
                 @Override
                 public void fileLoadProgressChanged(FileLoadOperation operation, final String location, long uploadedSize, long totalSize) {
-                    fileProgresses.put(location, new long[]{uploadedSize, totalSize});
+                    if (!FileLoader.getInstance(currentAccount).isCurrentLoadOperation(location, operation)) {
+                        return;
+                    }
+                    final long[] progress = new long[]{uploadedSize, totalSize};
+                    fileProgresses.put(location, progress);
 
                     if (!imageLoadingByUrlPframe.isEmpty() && operation.checkPrefixPreloadFinished()) {
                         imageLoadQueue.postRunnable(() -> {
@@ -2364,7 +2368,11 @@ public class ImageLoader {
                     if (operation.lastProgressUpdateTime == 0 || operation.lastProgressUpdateTime < currentTime - 500 || uploadedSize == 0) {
                         operation.lastProgressUpdateTime = currentTime;
 
-                        AndroidUtilities.runOnUIThread(() -> NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.fileLoadProgressChanged, location, uploadedSize, totalSize));
+                        AndroidUtilities.runOnUIThread(() -> {
+                            if (fileProgresses.get(location) == progress && FileLoader.getInstance(currentAccount).isCurrentLoadOperation(location, operation)) {
+                                NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.fileLoadProgressChanged, location, uploadedSize, totalSize);
+                            }
+                        });
                     }
                 }
             });
