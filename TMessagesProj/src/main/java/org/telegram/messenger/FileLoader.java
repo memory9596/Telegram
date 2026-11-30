@@ -767,6 +767,10 @@ public class FileLoader extends BaseController {
         return fileName != null && loadOperationPathsUI.containsKey(fileName);
     }
 
+    boolean isCurrentLoadOperation(String fileName, FileLoadOperation operation) {
+        return fileName != null && operation != null && loadOperationPaths.get(fileName) == operation && !operation.isFinished();
+    }
+
     public boolean isFileQueued(final String fileName) {
         if (!isLoadingFile(fileName)) {
             return false;
@@ -1387,7 +1391,7 @@ public class FileLoader extends BaseController {
     private void checkDownloadQueue(FileLoadOperation operation, FileLoaderPriorityQueue queue, long delay) {
         fileLoaderQueue.postRunnable(() -> {
             if (queue.remove(operation)) {
-                loadOperationPaths.remove(operation.getFileName());
+                loadOperationPaths.remove(operation.getFileName(), operation);
                 queue.checkLoadingOperations(operation.isStory);
             }
         }, delay);
