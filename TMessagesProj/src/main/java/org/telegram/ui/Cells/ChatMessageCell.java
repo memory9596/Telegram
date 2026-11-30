@@ -6339,6 +6339,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     public MultiLayoutTypingAnimator botDraftTypingAnimator;
 
     private void setMessageContent(MessageObject messageObject, MessageObject.GroupedMessages groupedMessages, boolean bottomNear, boolean topNear, boolean firstInChat, boolean lastInChatList) {
+        if (currentMessageObject != messageObject) {
+            if (radialProgress != null) radialProgress.setProgress(0f, false);
+            if (videoRadialProgress != null) videoRadialProgress.setProgress(0f, false);
+        }
         if (messageObject.isVideo()) messageObject.updateQualitiesCached(true);
         if (messageObject.checkLayout() || currentPosition != null && lastHeight != AndroidUtilities.displaySize.y) {
             currentMessageObject = null;
