@@ -37554,6 +37554,11 @@ public class ChatActivity extends BaseFragment implements
         return chatMode;
     }
 
+    private boolean isMessagePinnedForLayout(MessageObject message, MessageObject.GroupedMessages group) {
+        return chatMode == MODE_DEFAULT && (pinnedMessageObjects.containsKey(message.getId())
+                || group != null && !group.messages.isEmpty() && pinnedMessageObjects.containsKey(group.messages.get(0).getId()));
+    }
+
     public boolean isInBotForumMode() {
         return UserObject.isBotForum(currentUser);
     }
@@ -39696,7 +39701,7 @@ public class ChatActivity extends BaseFragment implements
                     messageCell.isForumGeneral = ChatObject.isForum(currentChat) && isTopic && getTopicId() == 1;
                     messageCell.isThreadChat = (threadMessageId != 0 || messageCell.isForum && isTopic) && !messageCell.isMonoForum;
                     messageCell.hasDiscussion = chatMode != MODE_SCHEDULED && chatMode != MODE_WELCOME_MESSAGES && ChatObject.isChannel(currentChat) && currentChat.has_link && !currentChat.megagroup;
-                    messageCell.isPinned = chatMode == 0 && (pinnedMessageObjects.containsKey(message.getId()) || groupedMessages != null && !groupedMessages.messages.isEmpty() && pinnedMessageObjects.containsKey(groupedMessages.messages.get(0).getId()));
+                    messageCell.isPinned = isMessagePinnedForLayout(message, groupedMessages);
                     messageCell.linkedChatId = chatMode != MODE_SCHEDULED && chatMode != MODE_WELCOME_MESSAGES && chatInfo != null ? chatInfo.linked_chat_id : 0;
                     if (chatMode == MODE_SEARCH && searchType == SEARCH_MY_MESSAGES) {
                         messageCell.isRepliesChat = UserObject.isReplyUser(message.getDialogId());
@@ -42893,6 +42898,11 @@ public class ChatActivity extends BaseFragment implements
         @Override
         public int getChatMode() {
             return chatMode;
+        }
+
+        @Override
+        public Boolean isMessagePinnedForLayout(MessageObject message, MessageObject.GroupedMessages group) {
+            return ChatActivity.this.isMessagePinnedForLayout(message, group);
         }
 
         @Override
