@@ -1683,7 +1683,7 @@ public class ChatActivity extends BaseFragment implements
 
         @Override
         public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
-            return ChatActivity.this.getPlaceForPhoto(messageObject, fileLocation, index, needPreview, closing);
+            return ChatActivity.this.getPlaceForPhoto(messageObject, fileLocation, index, needPreview, false);
         }
 
         @Override
@@ -1708,7 +1708,7 @@ public class ChatActivity extends BaseFragment implements
 
         @Override
         public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
-            return ChatActivity.this.getPlaceForPhoto(messageObject, fileLocation, index, needPreview, closing);
+            return ChatActivity.this.getPlaceForPhoto(messageObject, fileLocation, index, needPreview, false);
         }
 
         @Override
@@ -21717,11 +21717,7 @@ public class ChatActivity extends BaseFragment implements
             }
 
             if (imageReceiver != null) {
-                if (onlyIfVisible && (imageReceiver.getDrawRegion().isEmpty()
-                        || view.getY() + imageReceiver.getImageY2() <= chatListViewPaddingTop - chatListViewPaddingVisibleOffset - dp(4)
-                        || view.getY() + imageReceiver.getImageY() >= chatListView.getHeight() - blurredViewBottomOffset
-                            - dp(9) - windowInsetsStateHolder.getAnimatedMaxBottomInset()
-                            - getTopicTabsSideSize(TopicsTabsView.Position.BOTTOM) - inputIslandHeightCurrent)) {
+                if (onlyIfVisible && view.getY() + imageReceiver.getImageY2() < chatListViewPaddingTop - AndroidUtilities.dp(4)) {
                     return null;
                 }
                 int[] coords = new int[2];
