@@ -365,6 +365,7 @@ public class MessageObject {
     private float generatedWithDensity;
     private boolean generatedWithCompactMode;
     private int generatedWithAvatarColumn;
+    private boolean generatedWithAvatar;
     private float generatedWithFontSize;
     public boolean wasJustSent;
     public boolean isBotPendingDraft;
@@ -7127,7 +7128,7 @@ public class MessageObject {
             // A rich message fills its max width, so any change of it must regenerate the layout
             // (e.g. a Fold's inner tablet chat pane is only ~18dp wider than its cover screen).
             final int tolerance = type == TYPE_ARTICLE ? 0 : dp(52);
-            if (Math.abs(generatedWithMinSize - newMinSize) > tolerance || generatedWithDensity != AndroidUtilities.density || generatedWithFontSize != newFontSize || generatedWithCompactMode != isCompactMode() || generatedWithAvatarColumn != getCompactAvatarColumnWidth()) {
+            if (Math.abs(generatedWithMinSize - newMinSize) > tolerance || generatedWithDensity != AndroidUtilities.density || generatedWithFontSize != newFontSize || generatedWithCompactMode != isCompactMode() || generatedWithAvatarColumn != getCompactAvatarColumnWidth() || generatedWithAvatar != needDrawAvatarForLayout()) {
                 layoutCreated = false;
             }
         }
@@ -8978,6 +8979,7 @@ public class MessageObject {
         generatedWithDensity = AndroidUtilities.density;
         generatedWithFontSize = Theme.chat_msgTextPaint != null ? Theme.chat_msgTextPaint.getTextSize() : 0;
         generatedWithCompactMode = isCompactMode();
+        generatedWithAvatar = needDrawAvatarForLayout();
         generatedWithAvatarColumn = getCompactAvatarColumnWidth();
         // compact mode: incoming messages span the whole chat with 12dp on each side
         final boolean compactIn = generatedWithCompactMode && !isOutOwner();
@@ -8988,7 +8990,7 @@ public class MessageObject {
                 maxWidth = generatedWithMinSize - dp(COMPACT_IN_HORIZONTAL_PADDING * 2) - compactSideMenuWidth - getCompactAvatarColumnWidth() - 2 * getCompactWideInset();
             } else if (sideMenuEnabled) {
                 maxWidth -= dp(64);
-            } else if (needDrawAvatarInternal() && !isOutOwner() && !messageOwner.isThreadMessage) {
+            } else if (generatedWithAvatar) {
                 maxWidth -= dp(52);
             }
         } else if (getMedia(messageOwner) instanceof TLRPC.TL_messageMediaWebPage && getMedia(messageOwner).webpage != null && "telegram_background".equals(getMedia(messageOwner).webpage.type)) {
@@ -9010,13 +9012,12 @@ public class MessageObject {
                 maxWidth -= dp(10);
             }
         } else if (maxWidth == 0) {
-            final boolean needDrawAvatarInternal = needDrawAvatarInternal();
             maxWidth = generatedWithMinSize - dp(type == TYPE_ARTICLE ? 40 : 80);
             if (sideMenuEnabled) {
                 // A rich message fills this width: the side menu shifts its bubble as far as the cell
                 // does (ChatMessageCell#getBackgroundDrawableLeft), one dp more as for the avatar.
                 maxWidth -= dp(type == TYPE_ARTICLE ? ChatActivity.SIDE_MENU_WIDTH + 52 - 48 : 64);
-            } else if (needDrawAvatarInternal && !isOutOwner() && !messageOwner.isThreadMessage) {
+            } else if (generatedWithAvatar) {
                 maxWidth -= dp(52);
             }
             if (needDrawShareButton() && (isSaved || !isOutOwner())) {
@@ -9653,7 +9654,7 @@ public class MessageObject {
             }
         }
 
-        hasWideCode = hasCode && textWidth > generatedWithMinSize - dp(80 + (needDrawAvatarInternal() && !isOutOwner() && !messageOwner.isThreadMessage ? 52 : 0));
+        hasWideCode = hasCode && textWidth > generatedWithMinSize - dp(80 + (generatedWithAvatar ? 52 : 0));
         factCheckText = null;
     }
 
@@ -10179,6 +10180,16 @@ public class MessageObject {
             channelSignatureProfiles = getDialogId() == UserObject.VERIFY;
         }
         return !isSponsored() && (isFromUser() || isFromGroup() || channelSignatureProfiles || eventId != 0 || messageOwner.fwd_from != null && messageOwner.fwd_from.saved_from_peer != null);
+    }
+
+    private boolean needDrawAvatarForLayout() {
+        if (isOutOwner() || isCompactMode() || !needDrawAvatarInternal()) {
+            return false;
+        }
+        // Match ChatMessageCell's thread-post avatar exception, including forum roots.
+        return !messageOwner.isThreadMessage || messageOwner.fwd_from == null
+            || messageOwner.fwd_from.channel_post == 0 || messageOwner.reply_to != null
+            || ChatObject.isForum(currentAccount, getDialogId());
     }
 
     private boolean needDrawAvatarInternal() {
