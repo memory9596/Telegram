@@ -35,6 +35,9 @@ import java.io.RandomAccessFile;
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -50,6 +53,8 @@ public class FileStreamLoadOperation implements DataSource, FileLoadOperationStr
     private long bytesRemaining;
     private long bytesTransferred;
     private long requestedLength;
+    private volatile boolean fragmentIndexScan;
+    private volatile long[] streamReadRange;
     private volatile boolean opened;
     private long currentOffset;
     private volatile CountDownLatch countDownLatch;
@@ -108,6 +113,8 @@ public class FileStreamLoadOperation implements DataSource, FileLoadOperationStr
         }
         allStreams.put(document.id, this);
         currentOffset = dataSpec.position;
+        fragmentIndexScan = dataSpec.isFlagSet(DataSpec.FLAG_FRAGMENT_INDEX_SCAN);
+        streamReadRange = null;
         requestedLength = dataSpec.length;
         bytesTransferred = 0;
         loadOperation = null;
@@ -194,6 +201,7 @@ public class FileStreamLoadOperation implements DataSource, FileLoadOperationStr
                 if (bytesRemaining < readLength) {
                     readLength = (int) bytesRemaining;
                 }
+                streamReadRange = new long[] {currentOffset, currentOffset + readLength};
                 if (loadOperation == null) availableLength = readLength;
                 while (opened && loadOperation != null && (availableLength == 0 || file == null)) {
                     if (FileDownloadTasks.isBlocked(currentAccount, document)) throw new IOException("Stream download stopped");
@@ -262,6 +270,7 @@ public class FileStreamLoadOperation implements DataSource, FileLoadOperationStr
             } catch (Exception e) {
                 throw new IOException(e);
             } finally {
+                streamReadRange = null;
                 countDownLatch = null;
             }
             return bytesRead;
@@ -271,6 +280,27 @@ public class FileStreamLoadOperation implements DataSource, FileLoadOperationStr
     @Override
     public Uri getUri() {
         return uri;
+    }
+
+    @Override
+    public boolean isFragmentIndexScan() {
+        return fragmentIndexScan;
+    }
+
+    @Override
+    public long[] getStreamReadRange() {
+        return opened ? streamReadRange : null;
+    }
+
+    @Override
+    public Map<String, List<String>> getResponseHeaders() {
+        if (document == null || document.id == 0 || document.dc_id <= 0 || document.size <= 0) {
+            return Collections.emptyMap();
+        }
+        // Document ids identify immutable Telegram files. References and playback URIs may expire.
+        String identity = "tg:" + UserConfig.getInstance(currentAccount).getClientUserId()
+                + ":" + document.dc_id + ":" + document.id + ":" + document.size;
+        return Collections.singletonMap("X-Media3-Fragment-Index-Key", Collections.singletonList(identity));
     }
 
     @Override
@@ -291,6 +321,7 @@ public class FileStreamLoadOperation implements DataSource, FileLoadOperationStr
         FileLog.e("FileStreamLoadOperation " + (document == null ? 0 : document.id) + " close me=" + this);
         boolean wasOpened = opened;
         opened = false;
+        streamReadRange = null;
         CountDownLatch latch = countDownLatch;
         if (latch != null) latch.countDown();
         if (loadOperation != null) {

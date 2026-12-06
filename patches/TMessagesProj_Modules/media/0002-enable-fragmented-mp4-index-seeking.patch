@@ -1,16 +1,93 @@
+diff --git a/libraries/datasource/src/main/java/androidx/media3/datasource/DataSpec.java b/libraries/datasource/src/main/java/androidx/media3/datasource/DataSpec.java
+index 5d0e52cee4..513e018d7d 100644
+--- a/libraries/datasource/src/main/java/androidx/media3/datasource/DataSpec.java
++++ b/libraries/datasource/src/main/java/androidx/media3/datasource/DataSpec.java
+@@ -257,7 +257,8 @@ public final class DataSpec {
+         FLAG_ALLOW_GZIP,
+         FLAG_DONT_CACHE_IF_LENGTH_UNKNOWN,
+         FLAG_ALLOW_CACHE_FRAGMENTATION,
+-        FLAG_MIGHT_NOT_USE_FULL_NETWORK_SPEED
++        FLAG_MIGHT_NOT_USE_FULL_NETWORK_SPEED,
++        FLAG_FRAGMENT_INDEX_SCAN
+       })
+   public @interface Flags {}
+ 
+@@ -291,6 +292,9 @@ public final class DataSpec {
+    */
+   public static final int FLAG_MIGHT_NOT_USE_FULL_NETWORK_SPEED = 1 << 3;
+ 
++  /** Hints that a fragment scanner needs only the bytes requested by each read, without read-ahead. */
++  public static final int FLAG_FRAGMENT_INDEX_SCAN = 1 << 4;
++
+   /**
+    * HTTP methods supported by ExoPlayer {@link HttpDataSource}s. One of {@link #HTTP_METHOD_GET},
+    * {@link #HTTP_METHOD_POST} or {@link #HTTP_METHOD_HEAD}.
+diff --git a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/BundledExtractorsAdapter.java b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/BundledExtractorsAdapter.java
+index 384769f1b6..1c2d270cca 100644
+--- a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/BundledExtractorsAdapter.java
++++ b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/BundledExtractorsAdapter.java
+@@ -31,6 +31,7 @@ import androidx.media3.extractor.ExtractorsFactory;
+ import androidx.media3.extractor.PositionHolder;
+ import androidx.media3.extractor.SniffFailure;
+ import androidx.media3.extractor.mp3.Mp3Extractor;
++import androidx.media3.extractor.mp4.FragmentedMp4Extractor;
+ import com.google.common.base.Joiner;
+ import com.google.common.collect.ImmutableList;
+ import com.google.common.collect.Lists;
+@@ -110,6 +111,14 @@ public final class BundledExtractorsAdapter implements ProgressiveMediaExtractor
+             sniffFailures.build());
+       }
+     }
++    if (extractor instanceof FragmentedMp4Extractor
++        && ("tg".equals(uri.getScheme()) || "mtproto".equals(uri.getScheme()))) {
++      List<String> identities = responseHeaders.get("X-Media3-Fragment-Index-Key");
++      if (length != C.LENGTH_UNSET && identities != null && identities.size() == 1) {
++        ((FragmentedMp4Extractor) extractor)
++            .setFragmentIndexCacheKey(identities.get(0) + ":" + length);
++      }
++    }
+     extractor.init(output);
+   }
+ 
+diff --git a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/ProgressiveMediaPeriod.java b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/ProgressiveMediaPeriod.java
+index a30c98dbee..0d09949494 100644
+--- a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/ProgressiveMediaPeriod.java
++++ b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/ProgressiveMediaPeriod.java
+@@ -1389,13 +1389,16 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+           // Disable caching if the content length cannot be resolved, since this is indicative of a
+           // progressive live stream.
+           .setFlags(
+-              DataSpec.FLAG_DONT_CACHE_IF_LENGTH_UNKNOWN | DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION)
++              DataSpec.FLAG_DONT_CACHE_IF_LENGTH_UNKNOWN
++                  | DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION
++                  | (positionHolder.isMetadataRead ? DataSpec.FLAG_FRAGMENT_INDEX_SCAN : 0))
+           .setHttpRequestHeaders(requestHeaders)
+           .build();
+     }
+ 
+     private void setLoadPosition(long position, long timeUs) {
+       positionHolder.position = position;
++      positionHolder.isMetadataRead = false;
+       seekTimeUs = timeUs;
+       pendingExtractorSeek = true;
+       seenIcyMetadata = false;
+diff --git a/libraries/extractor/src/main/java/androidx/media3/extractor/PositionHolder.java b/libraries/extractor/src/main/java/androidx/media3/extractor/PositionHolder.java
+index 0bb6620d06..50bfe63daa 100644
+--- a/libraries/extractor/src/main/java/androidx/media3/extractor/PositionHolder.java
++++ b/libraries/extractor/src/main/java/androidx/media3/extractor/PositionHolder.java
+@@ -23,4 +23,7 @@ public final class PositionHolder {
+ 
+   /** The held position. */
+   public long position;
++
++  /** Whether a seek reopens the input for demand-driven fragment metadata scanning. */
++  public boolean isMetadataRead;
+ }
 diff --git a/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java b/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java
-index e77b38c2a6..73e639a5bc 100644
+index e77b38c2a6..764df52a0a 100644
 --- a/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java
 +++ b/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java
-@@ -56,6 +56,7 @@ import androidx.media3.extractor.ExtractorInput;
- import androidx.media3.extractor.ExtractorOutput;
- import androidx.media3.extractor.ExtractorsFactory;
- import androidx.media3.extractor.GaplessInfoHolder;
-+import androidx.media3.extractor.IndexSeekMap;
- import androidx.media3.extractor.PositionHolder;
- import androidx.media3.extractor.SeekMap;
- import androidx.media3.extractor.SeekPoint;
-@@ -98,8 +99,9 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -98,8 +98,9 @@ public class FragmentedMp4Extractor implements Extractor {
     * #FLAG_WORKAROUND_EVERY_VIDEO_FRAME_IS_SYNC_FRAME}, {@link #FLAG_WORKAROUND_IGNORE_TFDT_BOX},
     * {@link #FLAG_ENABLE_EMSG_TRACK}, {@link #FLAG_WORKAROUND_IGNORE_EDIT_LISTS}, {@link
     * #FLAG_EMIT_RAW_SUBTITLE_DATA}, {@link #FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES}, {@link
@@ -22,7 +99,7 @@ index e77b38c2a6..73e639a5bc 100644
     */
    @Documented
    @Retention(RetentionPolicy.SOURCE)
-@@ -117,7 +119,8 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -117,7 +118,8 @@ public class FragmentedMp4Extractor implements Extractor {
          FLAG_MERGE_FRAGMENTED_SIDX,
          FLAG_READ_MFRA_FOR_SEEK_MAP,
          FLAG_DISABLE_ARTWORK_METADATA,
@@ -32,7 +109,7 @@ index e77b38c2a6..73e639a5bc 100644
        })
    public @interface Flags {}
  
-@@ -182,6 +185,9 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -182,6 +184,9 @@ public class FragmentedMp4Extractor implements Extractor {
    /** Flag to disable parsing of HAGC (ST 2094-50) metadata. */
    public static final int FLAG_DISABLE_HAGC_METADATA = 1 << 11;
  
@@ -42,11 +119,12 @@ index e77b38c2a6..73e639a5bc 100644
    /**
     * @deprecated Use {@link #newFactory(SubtitleParser.Factory)} instead.
     */
-@@ -282,6 +288,14 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -282,6 +287,15 @@ public class FragmentedMp4Extractor implements Extractor {
    private long seekPositionBeforeSidxProcessing;
    private long seekPositionBeforeMfraProcessing;
  
-+  @Nullable private IndexSeekMap fragmentIndexSeekMap;
++  @Nullable private FragmentedMp4Index fragmentIndexSeekMap;
++  @Nullable private String fragmentIndexCacheKey;
 +  @Nullable private TrackBundle fragmentIndexTrackBundle;
 +  @Nullable private ChunkIndex fragmentScanReplacementSeekMap;
 +  private long firstFragmentPosition;
@@ -57,7 +135,7 @@ index e77b38c2a6..73e639a5bc 100644
    /**
     * @deprecated Use {@link #FragmentedMp4Extractor(SubtitleParser.Factory)} instead
     */
-@@ -536,14 +550,17 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -536,37 +550,92 @@ public class FragmentedMp4Extractor implements Extractor {
  
    @Override
    public void seek(long position, long timeUs) {
@@ -79,10 +157,33 @@ index e77b38c2a6..73e639a5bc 100644
      containerAtoms.clear();
      seekPositionBeforeMfraProcessing = C.INDEX_UNSET;
      enterReadingAtomHeaderState();
-@@ -557,16 +574,48 @@ public class FragmentedMp4Extractor implements Extractor {
+   }
+ 
++  /** Sets a reliable, length-qualified identity supplied by the data source, or null. */
++  public void setFragmentIndexCacheKey(@Nullable String key) {
++    fragmentIndexCacheKey = key == null ? null : key + ":" + flags;
++  }
++
+   @Override
+   public void release() {
+-    // Do nothing
++    cacheFragmentIndex();
++  }
++
++  private void cacheFragmentIndex() {
++    if (fragmentIndexCacheKey != null && fragmentIndexSeekMap != null) {
++      FragmentedMp4Index.store(fragmentIndexCacheKey, fragmentIndexSeekMap);
++    }
+   }
+ 
    @Override
    public int read(ExtractorInput input, PositionHolder seekPosition) throws IOException {
      while (true) {
++      if (seekPosition.isMetadataRead != isBuildingFragmentIndex) {
++        seekPosition.isMetadataRead = isBuildingFragmentIndex;
++        seekPosition.position = input.getPosition();
++        return RESULT_SEEK;
++      }
 +      if (shouldResumeFragmentReading()) {
 +        SeekMap seekMap =
 +            fragmentScanReplacementSeekMap != null
@@ -102,6 +203,8 @@ index e77b38c2a6..73e639a5bc 100644
 +        }
 +        fragmentScanReplacementSeekMap = null;
 +        isBuildingFragmentIndex = false;
++        seekPosition.isMetadataRead = false;
++        cacheFragmentIndex();
 +        return RESULT_SEEK;
 +      }
        switch (parserState) {
@@ -118,6 +221,8 @@ index e77b38c2a6..73e639a5bc 100644
              } else {
 +              if (fragmentIndexSeekMap != null && !fragmentIndexComplete) {
 +                fragmentIndexComplete = true;
++                fragmentIndexSeekMap.setComplete();
++                cacheFragmentIndex();
 +                if (durationUs == C.TIME_UNSET) {
 +                  durationUs = fragmentIndexSeekMap.getDurationUs();
 +                  outputFragmentIndexSeekMap();
@@ -129,7 +234,7 @@ index e77b38c2a6..73e639a5bc 100644
                reorderingBufferQueue.flush();
                return Extractor.RESULT_END_OF_INPUT;
              }
-@@ -588,9 +637,16 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -588,9 +657,16 @@ public class FragmentedMp4Extractor implements Extractor {
            }
            break;
          case STATE_READING_ATOM_PAYLOAD:
@@ -146,7 +251,7 @@ index e77b38c2a6..73e639a5bc 100644
            readEncryptionData(input);
            break;
          default:
-@@ -606,6 +662,35 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -606,6 +682,35 @@ public class FragmentedMp4Extractor implements Extractor {
      atomHeaderBytesRead = 0;
    }
  
@@ -182,7 +287,7 @@ index e77b38c2a6..73e639a5bc 100644
    private boolean readAtomHeader(ExtractorInput input, PositionHolder seekPosition)
        throws IOException {
      if (atomHeaderBytesRead == 0) {
-@@ -655,9 +740,10 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -655,9 +760,10 @@ public class FragmentedMp4Extractor implements Extractor {
          input.readFully(
              scratch.getData(), Mp4Box.HEADER_SIZE, (int) (atomSize - atomHeaderBytesRead));
  
@@ -196,7 +301,7 @@ index e77b38c2a6..73e639a5bc 100644
        } else {
          input.skipFully((int) (atomSize - atomHeaderBytesRead), /* allowEndOfInput= */ true);
        }
-@@ -669,17 +755,28 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -669,17 +775,28 @@ public class FragmentedMp4Extractor implements Extractor {
      if (atomType == Mp4Box.TYPE_moof || atomType == Mp4Box.TYPE_mdat) {
        if (!haveOutputSeekMap) {
          // This must be the first moof or mdat in the stream.
@@ -227,7 +332,7 @@ index e77b38c2a6..73e639a5bc 100644
        }
      }
  
-@@ -769,24 +866,38 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -769,24 +886,38 @@ public class FragmentedMp4Extractor implements Extractor {
      if (!containerAtoms.isEmpty()) {
        containerAtoms.peek().add(leaf);
      } else if (leaf.type == Mp4Box.TYPE_sidx) {
@@ -271,7 +376,7 @@ index e77b38c2a6..73e639a5bc 100644
    private void onContainerAtomRead(ContainerBox container) throws ParserException {
      if (container.type == Mp4Box.TYPE_moov) {
        onMoovContainerAtomRead(container);
-@@ -923,7 +1034,19 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -923,7 +1054,19 @@ public class FragmentedMp4Extractor implements Extractor {
    }
  
    private void onMoofContainerAtomRead(ContainerBox moof) throws ParserException {
@@ -292,7 +397,7 @@ index e77b38c2a6..73e639a5bc 100644
  
      @Nullable DrmInitData drmInitData = getDrmInitDataFromAtoms(moof.leafChildren);
      if (drmInitData != null) {
-@@ -935,13 +1058,137 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -935,11 +1078,123 @@ public class FragmentedMp4Extractor implements Extractor {
      // If we have a pending seek, advance tracks to their preceding sync frames.
      if (pendingSeekTimeUs != C.TIME_UNSET) {
        int trackCount = trackBundles.size();
@@ -327,8 +432,9 @@ index e77b38c2a6..73e639a5bc 100644
 +              || (bundle.moovSampleTable.track.type == C.TRACK_TYPE_VIDEO
 +                  && indexTrack.moovSampleTable.track.type != C.TRACK_TYPE_VIDEO))) {
 +        indexTrack = bundle;
-+      }
-+    }
+       }
+-      pendingSeekTimeUs = C.TIME_UNSET;
+     }
 +    return indexTrack;
 +  }
 +
@@ -343,9 +449,22 @@ index e77b38c2a6..73e639a5bc 100644
 +    }
 +    firstFragmentPosition = atomPosition;
 +    fragmentIndexTrackBundle = indexTrack;
-+    fragmentIndexSeekMap = new IndexSeekMap(new long[] {atomPosition}, new long[] {0}, durationUs);
 +    fragmentIndexUsesTfdt = (flags & FLAG_WORKAROUND_IGNORE_TFDT_BOX) == 0;
-+    isBuildingFragmentIndex = durationUs == C.TIME_UNSET;
++    fragmentIndexSeekMap =
++        fragmentIndexCacheKey == null
++            ? null
++            : FragmentedMp4Index.restore(fragmentIndexCacheKey, atomPosition, durationUs);
++    if (fragmentIndexSeekMap == null) {
++      fragmentIndexSeekMap =
++          new FragmentedMp4Index(atomPosition, durationUs, fragmentIndexUsesTfdt);
++    } else {
++      fragmentIndexComplete = fragmentIndexSeekMap.isComplete();
++      fragmentIndexUsesTfdt = fragmentIndexSeekMap.usesTfdt();
++      if (durationUs == C.TIME_UNSET && fragmentIndexComplete) {
++        durationUs = fragmentIndexSeekMap.getDurationUs();
++      }
++    }
++    isBuildingFragmentIndex = durationUs == C.TIME_UNSET && !fragmentIndexComplete;
 +    outputFragmentIndexSeekMap();
 +  }
 +
@@ -353,7 +472,7 @@ index e77b38c2a6..73e639a5bc 100644
 +    if (fragmentIndexComplete) {
 +      return;
 +    }
-+    IndexSeekMap seekMap = checkNotNull(fragmentIndexSeekMap);
++    FragmentedMp4Index seekMap = checkNotNull(fragmentIndexSeekMap);
 +    long position = Long.MAX_VALUE;
 +    for (int i = 0; i < trackBundles.size(); i++) {
 +      TrackBundle bundle = trackBundles.valueAt(i);
@@ -375,14 +494,12 @@ index e77b38c2a6..73e639a5bc 100644
 +          && !bundle.fragmentHasTfdt) {
 +        // Without independent decode times, replay from the first fragment on seek.
 +        fragmentIndexUsesTfdt = false;
-+        fragmentIndexSeekMap =
-+            seekMap =
-+                new IndexSeekMap(
-+                    new long[] {firstFragmentPosition}, new long[] {0}, seekMap.getDurationUs());
++        seekMap.disableTfdt();
 +        outputFragmentIndexSeekMap();
 +      }
 +    }
 +    if (!fragmentIndexUsesTfdt) {
++      cacheFragmentIndex();
 +      return;
 +    }
 +    TrackBundle indexTrack = checkNotNull(fragmentIndexTrackBundle);
@@ -396,43 +513,17 @@ index e77b38c2a6..73e639a5bc 100644
 +        if (!seekMap.isTimeUsInIndex(timeUs, 1)) {
 +          seekMap.addSeekPoint(timeUs, position);
 +        }
-       }
--      pendingSeekTimeUs = C.TIME_UNSET;
-     }
-   }
- 
-+  private void outputFragmentIndexSeekMap() {
-+    IndexSeekMap index = checkNotNull(fragmentIndexSeekMap);
-+    extractorOutput.seekMap(
-+        new SeekMap() {
-+          @Override
-+          public boolean isSeekable() {
-+            return index.isSeekable();
-+          }
-+
-+          @Override
-+          public long getDurationUs() {
-+            return index.getDurationUs();
-+          }
-+
-+          @Override
-+          public SeekPoints getSeekPoints(long timeUs) {
-+            SeekPoints points = index.getSeekPoints(timeUs);
-+            if (!fragmentIndexUsesTfdt
-+                || (!fragmentIndexComplete && !index.isTimeUsInIndex(timeUs, 1))) {
-+              // Keep the requested time for seeks beyond the part of the file already indexed.
-+              long position = fragmentIndexUsesTfdt ? points.first.position : firstFragmentPosition;
-+              return new SeekPoints(new SeekPoint(timeUs, position));
-+            }
-+            return points;
-+          }
-+        });
++      }
++    }
++    cacheFragmentIndex();
 +  }
 +
-   private void initExtraTracks() {
-     int nextExtraTrackId = EXTRA_TRACKS_BASE_ID;
++  private void outputFragmentIndexSeekMap() {
++    extractorOutput.seekMap(checkNotNull(fragmentIndexSeekMap));
+   }
  
-@@ -1122,6 +1369,7 @@ public class FragmentedMp4Extractor implements Extractor {
+   private void initExtraTracks() {
+@@ -1122,6 +1377,7 @@ public class FragmentedMp4Extractor implements Extractor {
      trackBundle.currentlyInFragment = true;
      @Nullable LeafBox tfdtAtom = traf.getLeafBoxOfType(Mp4Box.TYPE_tfdt);
      if (tfdtAtom != null && (flags & FLAG_WORKAROUND_IGNORE_TFDT_BOX) == 0) {
@@ -440,7 +531,7 @@ index e77b38c2a6..73e639a5bc 100644
        fragment.nextFragmentDecodeTime = parseTfdt(tfdtAtom.data);
        fragment.nextFragmentDecodeTimeIncludesMoov = true;
      } else {
-@@ -1130,6 +1378,9 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -1130,6 +1386,9 @@ public class FragmentedMp4Extractor implements Extractor {
      }
  
      parseTruns(traf, trackBundle, flags);
@@ -450,7 +541,7 @@ index e77b38c2a6..73e639a5bc 100644
  
      @Nullable
      TrackEncryptionBox encryptionBox =
-@@ -1445,6 +1696,13 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -1445,6 +1704,13 @@ public class FragmentedMp4Extractor implements Extractor {
        sampleSizeTable[i] = sampleSize;
        sampleIsSyncFrameTable[i] =
            ((sampleFlags >> 16) & 0x1) == 0 && (!workaroundEveryVideoFrameIsSyncFrame || i == 0);
@@ -464,7 +555,7 @@ index e77b38c2a6..73e639a5bc 100644
        cumulativeTime += sampleDuration;
      }
      fragment.nextFragmentDecodeTime = cumulativeTime;
-@@ -1592,6 +1850,33 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -1592,6 +1858,33 @@ public class FragmentedMp4Extractor implements Extractor {
              constantIv);
    }
  
@@ -498,7 +589,7 @@ index e77b38c2a6..73e639a5bc 100644
    /**
     * Parses a sidx atom (defined in 14496-12).
     *
-@@ -1602,20 +1887,36 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -1602,20 +1895,36 @@ public class FragmentedMp4Extractor implements Extractor {
     */
    private static Pair<Long, ChunkIndex> parseSidx(ParsableByteArray atom, long inputPosition)
        throws ParserException {
@@ -537,7 +628,7 @@ index e77b38c2a6..73e639a5bc 100644
      }
      long earliestPresentationTimeUs =
          Util.scaleLargeTimestamp(earliestPresentationTime, C.MICROS_PER_SECOND, timescale);
-@@ -1623,6 +1924,10 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -1623,6 +1932,10 @@ public class FragmentedMp4Extractor implements Extractor {
      atom.skipBytes(2);
  
      int referenceCount = atom.readUnsignedShort();
@@ -548,7 +639,7 @@ index e77b38c2a6..73e639a5bc 100644
      int[] sizes = new int[referenceCount];
      long[] offsets = new long[referenceCount];
      long[] durationsUs = new long[referenceCount];
-@@ -2070,27 +2375,24 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -2070,27 +2383,24 @@ public class FragmentedMp4Extractor implements Extractor {
      // An mfro box is always exactly 16 bytes long.
      scratch.reset(MFRO_FIXED_BOX_SIZE);
      if (!input.readFully(scratch.getData(), 0, MFRO_FIXED_BOX_SIZE, /* allowEndOfInput= */ true)) {
@@ -580,7 +671,7 @@ index e77b38c2a6..73e639a5bc 100644
        return;
      }
      seekPosition.position = mfraOffset;
-@@ -2099,26 +2401,36 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -2099,26 +2409,36 @@ public class FragmentedMp4Extractor implements Extractor {
  
    /** Parses an mfra box (defined in 14496-12). */
    private void readMfra(ExtractorInput input, PositionHolder seekPosition) throws IOException {
@@ -630,7 +721,7 @@ index e77b38c2a6..73e639a5bc 100644
  
      SparseArray<long[]> trackTimesUs = new SparseArray<>();
      SparseArray<long[]> trackOffsets = new SparseArray<>();
-@@ -2156,7 +2468,7 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -2156,7 +2476,7 @@ public class FragmentedMp4Extractor implements Extractor {
          int trackId = mfra.readInt();
  
          TrackBundle trackBundle = trackBundles.get(trackId);
@@ -639,7 +730,7 @@ index e77b38c2a6..73e639a5bc 100644
            mfra.setPosition((int) (boxStartPosition + actualBoxSize));
            continue;
          }
-@@ -2176,7 +2488,8 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -2176,7 +2496,8 @@ public class FragmentedMp4Extractor implements Extractor {
                  + (lengthSizeOfTrunNum + 1)
                  + (lengthSizeOfSampleNum + 1);
  
@@ -649,7 +740,7 @@ index e77b38c2a6..73e639a5bc 100644
            mfra.setPosition((int) (boxStartPosition + actualBoxSize));
            continue;
          }
-@@ -2184,28 +2497,34 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -2184,28 +2505,34 @@ public class FragmentedMp4Extractor implements Extractor {
          long[] timesUs = new long[(int) numberOfEntry];
          long[] offsets = new long[(int) numberOfEntry];
  
@@ -695,7 +786,7 @@ index e77b38c2a6..73e639a5bc 100644
        return;
      }
  
-@@ -2239,9 +2558,15 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -2239,9 +2566,15 @@ public class FragmentedMp4Extractor implements Extractor {
          seekPosition);
    }
  
@@ -714,7 +805,7 @@ index e77b38c2a6..73e639a5bc 100644
      seekPosition.position = seekPositionBeforeMfraProcessing;
      enterReadingAtomHeaderState();
    }
-@@ -2328,6 +2653,9 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -2328,6 +2661,9 @@ public class FragmentedMp4Extractor implements Extractor {
      public int currentSampleInTrackRun;
      public int currentTrackRunIndex;
      public int firstSampleToOutputIndex;
@@ -724,7 +815,7 @@ index e77b38c2a6..73e639a5bc 100644
  
      private final ParsableByteArray encryptionSignalByte;
      private final ParsableByteArray defaultInitializationVector;
-@@ -2393,6 +2721,9 @@ public class FragmentedMp4Extractor implements Extractor {
+@@ -2393,6 +2729,9 @@ public class FragmentedMp4Extractor implements Extractor {
        currentSampleInTrackRun = 0;
        firstSampleToOutputIndex = 0;
        currentlyInFragment = false;
@@ -734,3 +825,191 @@ index e77b38c2a6..73e639a5bc 100644
      }
  
      /**
+diff --git a/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Index.java b/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Index.java
+new file mode 100644
+--- /dev/null
++++ b/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Index.java
+@@ -0,0 +1,183 @@
++/*
++ * Copyright 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package androidx.media3.extractor.mp4;
++
++import androidx.annotation.Nullable;
++import androidx.media3.common.C;
++import androidx.media3.extractor.SeekMap;
++import androidx.media3.extractor.SeekPoint;
++import java.util.Arrays;
++import java.util.Iterator;
++import java.util.LinkedHashMap;
++import java.util.Map;
++
++/** Bounded, thread-safe fragment index with detached, process-local LRU snapshots. */
++final class FragmentedMp4Index implements SeekMap {
++  private static final int MAX_POINTS = 8192;
++  private static final int MAX_CACHED_FILES = 8;
++  private static final int MAX_CACHED_POINTS = 32768;
++  private static final LinkedHashMap<String, FragmentedMp4Index> CACHE =
++      new LinkedHashMap<>(MAX_CACHED_FILES, 0.75f, true);
++  private static int cachedPointCount;
++
++  private long[] positions;
++  private long[] timesUs;
++  private int size;
++  private long durationUs;
++  private boolean complete;
++  private boolean usesTfdt;
++
++  FragmentedMp4Index(long firstFragmentPosition, long durationUs, boolean usesTfdt) {
++    positions = new long[32];
++    timesUs = new long[32];
++    positions[0] = firstFragmentPosition;
++    size = 1;
++    this.durationUs = durationUs;
++    this.usesTfdt = usesTfdt;
++  }
++
++  private FragmentedMp4Index(FragmentedMp4Index source) {
++    positions = Arrays.copyOf(source.positions, source.size);
++    timesUs = Arrays.copyOf(source.timesUs, source.size);
++    size = source.size;
++    durationUs = source.durationUs;
++    complete = source.complete;
++    usesTfdt = source.usesTfdt;
++  }
++
++  @Nullable
++  static synchronized FragmentedMp4Index restore(
++      String key, long firstFragmentPosition, long durationUs) {
++    FragmentedMp4Index cached = CACHE.get(key);
++    if (cached == null
++        || cached.positions[0] != firstFragmentPosition
++        || (durationUs != C.TIME_UNSET && cached.durationUs != durationUs)) {
++      return null;
++    }
++    return new FragmentedMp4Index(cached);
++  }
++
++  static void store(String key, FragmentedMp4Index index) {
++    FragmentedMp4Index snapshot;
++    synchronized (index) {
++      snapshot = new FragmentedMp4Index(index);
++    }
++    synchronized (FragmentedMp4Index.class) {
++      FragmentedMp4Index previous = CACHE.get(key);
++      // A concurrent, shorter reader must not replace a more advanced snapshot.
++      if (previous != null
++          && ((!previous.usesTfdt && snapshot.usesTfdt)
++              || (previous.usesTfdt == snapshot.usesTfdt
++                  && (previous.complete
++                      || (!snapshot.complete
++                          && previous.timesUs[previous.size - 1]
++                              > snapshot.timesUs[snapshot.size - 1]))))) {
++        return;
++      }
++      if (previous != null) {
++        cachedPointCount -= previous.size;
++      }
++      CACHE.put(key, snapshot);
++      cachedPointCount += snapshot.size;
++      Iterator<Map.Entry<String, FragmentedMp4Index>> iterator = CACHE.entrySet().iterator();
++      while (CACHE.size() > MAX_CACHED_FILES || cachedPointCount > MAX_CACHED_POINTS) {
++        cachedPointCount -= iterator.next().getValue().size;
++        iterator.remove();
++      }
++    }
++  }
++
++  @Override
++  public boolean isSeekable() {
++    return true;
++  }
++
++  @Override
++  public synchronized long getDurationUs() {
++    return durationUs;
++  }
++
++  synchronized void setDurationUs(long durationUs) {
++    this.durationUs = durationUs;
++  }
++
++  synchronized boolean isComplete() {
++    return complete;
++  }
++
++  synchronized void setComplete() {
++    complete = true;
++  }
++
++  synchronized boolean usesTfdt() {
++    return usesTfdt;
++  }
++
++  synchronized void disableTfdt() {
++    usesTfdt = false;
++    size = 1;
++  }
++
++  synchronized boolean isTimeUsInIndex(long timeUs, long minTimeBetweenPointsUs) {
++    return timeUs - timesUs[size - 1] < minTimeBetweenPointsUs;
++  }
++
++  synchronized void addSeekPoint(long timeUs, long position) {
++    if (timeUs <= timesUs[size - 1] || position < positions[size - 1]) {
++      return;
++    }
++    if (size == MAX_POINTS) {
++      // Retain exact sync points, including the beginning and end of the indexed prefix.
++      int retained = 1;
++      for (int i = 2; i < size; i += 2) {
++        positions[retained] = positions[i];
++        timesUs[retained++] = timesUs[i];
++      }
++      positions[retained] = positions[size - 1];
++      timesUs[retained++] = timesUs[size - 1];
++      size = retained;
++    }
++    if (size == positions.length) {
++      int capacity = Math.min(MAX_POINTS, Math.max(32, size * 2));
++      positions = Arrays.copyOf(positions, capacity);
++      timesUs = Arrays.copyOf(timesUs, capacity);
++    }
++    positions[size] = position;
++    timesUs[size++] = timeUs;
++  }
++
++  @Override
++  public synchronized SeekPoints getSeekPoints(long timeUs) {
++    int low = 0;
++    int high = size - 1;
++    while (low < high) {
++      int middle = (low + high + 1) >>> 1;
++      if (timesUs[middle] <= timeUs) {
++        low = middle;
++      } else {
++        high = middle - 1;
++      }
++    }
++    if (!usesTfdt || (!complete && !isTimeUsInIndex(timeUs, 1))) {
++      // Keep the requested time until the scanner reaches an exact sync point beyond it.
++      return new SeekPoints(new SeekPoint(timeUs, usesTfdt ? positions[low] : positions[0]));
++    }
++    SeekPoint first = new SeekPoint(timesUs[low], positions[low]);
++    return first.timeUs == timeUs || low == size - 1
++        ? new SeekPoints(first)
++        : new SeekPoints(first, new SeekPoint(timesUs[low + 1], positions[low + 1]));
++  }
++}

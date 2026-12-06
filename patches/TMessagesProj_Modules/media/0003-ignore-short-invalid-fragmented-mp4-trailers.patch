@@ -1,0 +1,28 @@
+diff --git a/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java b/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java
+--- a/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java
++++ b/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java
+@@ -702,6 +702,24 @@ public class FragmentedMp4Extractor implements Extractor {
+       atomHeader.setPosition(0);
+       atomSize = atomHeader.readUnsignedInt();
+       atomType = atomHeader.readInt();
++
++      // Tolerate only an invalid 16-byte suffix at the end of an indexed fragmented MP4.
++      if (fragmentIndexSeekMap != null
++          && containerAtoms.isEmpty()
++          && endOfMdatPosition > 0
++          && input.getPosition() - atomHeaderBytesRead == endOfMdatPosition
++          && input.getLength() != C.LENGTH_UNSET
++          && input.getLength() - endOfMdatPosition == 16
++          && atomSize > 16) {
++        for (int shift = 0; shift < 32; shift += 8) {
++          int typeByte = (atomType >>> shift) & 0xFF;
++          if (typeByte < 0x20 || typeByte > 0x7E) {
++            input.skipFully((int) (input.getLength() - input.getPosition()));
++            enterReadingAtomHeaderState();
++            return false;
++          }
++        }
++      }
+     }
+ 
+     if (atomSize == Mp4Box.DEFINES_LARGE_SIZE) {

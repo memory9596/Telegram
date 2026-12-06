@@ -160,6 +160,9 @@ public class FileLoadOperation {
     }
 
     private ArrayList<FileLoadOperationStream> streamListeners;
+    private int streamReadCursor;
+    private int fragmentIndexReadCursor;
+    private boolean preferFragmentIndexRead;
 
     private final static int stateIdle = 0;
     private final static int stateDownloading = 1;
@@ -937,7 +940,7 @@ public class FileLoadOperation {
                     if (priorityRequestInfo == null) {
                         streamPriorityStartOffset = offset;
                     }
-                } else {
+                } else if (!stream.isFragmentIndexScan()) {
                     streamStartOffset = streamOffset / currentDownloadChunkSize * currentDownloadChunkSize;
                 }
                 if (!streamListeners.contains(stream)) {
@@ -2358,20 +2361,64 @@ public class FileLoadOperation {
     }
 
     private long getStreamDownloadOffset() {
-        long offset = Long.MAX_VALUE;
-        if (streamListeners == null) return offset;
-        // CDN verification needs complete hash blocks.
-        int alignment = isCdn ? cdnChunkCheckSize : currentDownloadChunkSize;
-        for (FileLoadOperationStream stream : streamListeners) {
-            long end = stream.getStreamEndOffset();
-            if (end == Long.MAX_VALUE) return -1;
-            if (end <= 0) continue;
-            long start = stream.getStreamStartOffset() / alignment * alignment;
-            end = Math.min(totalBytesCount, (Math.min(end, totalBytesCount) + alignment - 1) / alignment * alignment);
-            for (Range range : notRequestedBytesRanges) {
-                long next = Math.max(start, range.start);
-                if (next < Math.min(end, range.end)) offset = Math.min(offset, next);
+        if (streamListeners == null || streamListeners.isEmpty()) return Long.MAX_VALUE;
+        // Unknown-length/sequential downloads cannot safely save arbitrary ranges.
+        if (notRequestedBytesRanges == null || totalBytesCount <= 0 || currentDownloadChunkSize <= 0) return -1;
+        boolean unrestricted = false;
+        int size = streamListeners.size();
+        // Playback goes first; alternate active reads so one consumer cannot monopolize a slot.
+        for (int pass = 0; pass < 2; pass++) {
+            boolean scan = pass == 0 ? preferFragmentIndexRead : !preferFragmentIndexRead;
+            int cursor = (scan ? fragmentIndexReadCursor : streamReadCursor) % size;
+            for (int i = 0; i < size; i++) {
+                int index = (cursor + i) % size;
+                FileLoadOperationStream stream = streamListeners.get(index);
+                if (stream.isFragmentIndexScan() != scan) continue;
+                long[] readRange = stream.getStreamReadRange();
+                if (readRange == null) {
+                    if (!scan && stream.getStreamEndOffset() == Long.MAX_VALUE) unrestricted = true;
+                    continue;
+                }
+                if (readRange.length < 2) continue;
+                long offset = getStreamRangeDownloadOffset(readRange[0], readRange[1]);
+                if (offset == Long.MAX_VALUE) continue;
+                if (scan) {
+                    fragmentIndexReadCursor = (index + 1) % size;
+                } else {
+                    streamReadCursor = (index + 1) % size;
+                }
+                preferFragmentIndexRead = !scan;
+                return offset;
             }
+        }
+        // Only prefetch a finite ordinary stream after every active read has had a chance.
+        for (int i = 0; i < size; i++) {
+            FileLoadOperationStream stream = streamListeners.get(i);
+            if (stream.isFragmentIndexScan()) continue;
+            long end = stream.getStreamEndOffset();
+            if (end == Long.MAX_VALUE) {
+                unrestricted = true;
+                continue;
+            }
+            long offset = getStreamRangeDownloadOffset(stream.getStreamStartOffset(), end);
+            if (offset != Long.MAX_VALUE) return offset;
+        }
+        return unrestricted ? -1 : Long.MAX_VALUE;
+    }
+
+    private long getStreamRangeDownloadOffset(long start, long end) {
+        if (start < 0 || end <= start || start >= totalBytesCount) return Long.MAX_VALUE;
+        // CDN verification needs complete hash blocks. Round without overflowing near EOF.
+        int alignment = isCdn ? Math.max(cdnChunkCheckSize, currentDownloadChunkSize) : currentDownloadChunkSize;
+        start -= start % alignment;
+        end = Math.min(end, totalBytesCount);
+        long remainder = end % alignment;
+        if (remainder != 0) end += Math.min(alignment - remainder, totalBytesCount - end);
+        long offset = Long.MAX_VALUE;
+        // In-flight (including delayed) requests are already absent from these ranges.
+        for (Range range : notRequestedBytesRanges) {
+            long next = Math.max(start, range.start);
+            if (next < Math.min(end, range.end)) offset = Math.min(offset, next);
         }
         return offset;
     }
@@ -2385,9 +2432,6 @@ public class FileLoadOperation {
         }
         if (BuildVars.LOGS_ENABLED && FULL_LOGS) {
             FileLog.d(fileName + " startDownloadRequest");
-        }
-        if (state == stateCancelling) {
-            state = stateDownloading;
         }
         if (paused || reuploadingCdn || state != stateDownloading || requestingReference ||
                 (!isStory && streamPriorityStartOffset == 0 && (!nextPartWasPreloaded && (requestInfos.size() + delayedRequestInfos.size() >= currentMaxDownloadRequests))) ||
@@ -2493,16 +2537,17 @@ public class FileLoadOperation {
                         }
                         break;
                     }
-                    if (FileDownloadTasks.isPlaybackOnly(currentAccount, fileName)) {
-                        long streamDownloadOffset = getStreamDownloadOffset();
-                        if (streamDownloadOffset == Long.MAX_VALUE) {
+                    long streamDownloadOffset = getStreamDownloadOffset();
+                    if (streamDownloadOffset == Long.MAX_VALUE) {
+                        if (FileDownloadTasks.isPlaybackOnly(currentAccount, fileName)) {
                             if (requestInfos.isEmpty() && delayedRequestInfos.isEmpty() && !waitingForStream) {
                                 waitingForStream = true;
                                 FileLoader.getInstance(currentAccount).getFileLoaderQueue().postRunnable(() -> getQueue().checkLoadingOperations());
                             }
                             break;
                         }
-                        if (streamDownloadOffset >= 0) downloadOffset = streamDownloadOffset;
+                    } else if (streamDownloadOffset >= 0) {
+                        downloadOffset = streamDownloadOffset;
                     }
                 } else {
                     downloadOffset = requestedBytesCount;
