@@ -70,6 +70,13 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
     private long playbackFrameTime;
     private long playbackFrameElapsed;
     private boolean playbackProgressRunning;
+    // Kept outside JNI metadata: auxiliary/cache decoders also write that array.
+    private int inlineDurationMs;
+    private volatile boolean inlineTimelineEnabled;
+    private int inlineTimelineGeneration;
+    private java.util.concurrent.Future<?> inlineDurationTask;
+    private long inlineRestorePositionMs = -1;
+    private float inlineRestoreProgress;
     private int lastTimeStamp;
     private int invalidateAfter = 50;
     private final int[] metaData = new int[8];
@@ -236,6 +243,7 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
     @UiThread
     private void uiRunnableImpl() {
         chekDestroyDecoder();
+        requestInlineDuration();
         if (stream != null && pendingRemoveLoading) {
             FileLoader.getInstance(currentAccount).removeLoadingVideo(stream.getDocument(), false, false);
         }
@@ -347,7 +355,7 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
             AndroidUtilities.runOnUIThread(AnimatedFileDrawable.this::checkChoreographerInternal);
         }
         try {
-            if (bitmapsCache != null) {
+            if (bitmapsCache != null && !inlineTimelineEnabled) {
                 if (backgroundBuffer == null) {
                     if (!unusedBuffers.isEmpty()) {
                         backgroundBuffer = unusedBuffers.remove(0);
@@ -592,6 +600,7 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
             }
         }
         onParentVisibilityChanged();
+        requestInlineDuration();
         checkCacheCancel();
     }
 
@@ -599,6 +608,7 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
         parents.remove(imageReceiver);
         onParentVisibilityChanged();
         if (parents.isEmpty()) {
+            cancelInlineDuration();
             repeatCount = 0;
         }
         checkCacheCancel();
@@ -674,6 +684,10 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
     }
 
     public void seekTo(long ms, boolean removeLoading, boolean force) {
+        inlineRestorePositionMs = -1;
+        inlineRestoreProgress = 0;
+        playbackFrameElapsed = 0;
+        playbackProgressRunning = false;
         synchronized (sync) {
             pendingSeekTo = ms;
             pendingSeekToUI = ms;
@@ -709,6 +723,7 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
         }
         isRunning = false;
         isRecycled = true;
+        AndroidUtilities.runOnUIThread(this::cancelInlineDuration);
         checkChoreographer();
         if (cacheGenRunnable != null) {
             BitmapsCache.decrementTaskCounter();
@@ -813,13 +828,8 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
     }
 
     public float getCurrentProgress() {
-        if (metaData[4] == 0) {
-            return 0;
-        }
-        if (pendingSeekToUI >= 0) {
-            return pendingSeekToUI / (float) metaData[4];
-        }
-        return metaData[3] / (float) metaData[4];
+        int duration = getDurationMs();
+        return duration <= 0 ? 0 : Math.max(0, Math.min(1, getCurrentProgressMs() / (float) duration));
     }
 
     public int getCurrentProgressMs() {
@@ -837,9 +847,14 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
 
     @UiThread
     public int getCurrentPlaybackProgressMs() {
+        final int knownDuration = getDurationMs();
+        final int duration = endTime > 0
+                ? knownDuration > 0 ? Math.min(knownDuration, (int) (endTime * 1000)) : (int) (endTime * 1000)
+                : knownDuration > 0 ? knownDuration : Integer.MAX_VALUE;
         if (AndroidUtilities.makingGlobalBlurBitmap) {
-            return pendingSeekToUI >= 0 ? (int) pendingSeekToUI
-                    : renderingBuffer == null ? getCurrentProgressMs() : (int) (renderingBuffer.time + playbackFrameElapsed);
+            long position = pendingSeekToUI >= 0 ? pendingSeekToUI
+                    : renderingBuffer == null ? getCurrentProgressMs() : renderingBuffer.time + playbackFrameElapsed;
+            return (int) Math.max(0, Math.min(duration, position));
         }
         final long now = SystemClock.uptimeMillis();
         if (playbackProgressRunning) {
@@ -849,10 +864,10 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
         playbackProgressRunning = false;
         if (pendingSeekToUI >= 0 || renderingBuffer == null) {
             playbackFrameElapsed = 0;
-            return getCurrentProgressMs();
+            long position = pendingSeekToUI >= 0 ? pendingSeekToUI : getCurrentProgressMs();
+            return (int) Math.max(0, Math.min(duration, position));
         }
         final int position = renderingBuffer.time;
-        final int duration = endTime > 0 ? Math.min(metaData[4], (int) (endTime * 1000)) : metaData[4];
         final int limit;
         if (nextRenderingBuffer != null) {
             // A lower timestamp belongs to the next loop; the last frame lasts until the end.
@@ -863,7 +878,7 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
         playbackFrameElapsed = Math.min(playbackFrameElapsed, Math.max(0, limit - position));
         playbackProgressRunning = isRunning && hasVisibleParents && !isPaused && !skipFrameUpdate
                 && !isStaticVideoDetected && metaData[5] > 0 && position + playbackFrameElapsed < limit;
-        return (int) (position + playbackFrameElapsed);
+        return (int) Math.max(0, Math.min(duration, position + playbackFrameElapsed));
     }
 
     public boolean isPlaybackProgressRunning() {
@@ -875,7 +890,72 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
     }
 
     public int getDurationMs() {
-        return metaData[4];
+        return inlineDurationMs > 0 ? inlineDurationMs : Math.max(0, metaData[4]);
+    }
+
+    public boolean hasReliableInlineDuration() {
+        return inlineDurationMs > 0;
+    }
+
+    @UiThread
+    public void enableInlineTimeline(long restorePositionMs, float restoreProgress) {
+        boolean resetCachedTimeline = !inlineTimelineEnabled && bitmapsCache != null;
+        if (resetCachedTimeline) {
+            // Cached bitmaps have frame indices, not source PTS. Inline playback needs real PTS.
+            if (nextRenderingBuffer != null) unusedBuffers.add(nextRenderingBuffer);
+            if (nextRenderingBuffer2 != null) unusedBuffers.add(nextRenderingBuffer2);
+            nextRenderingBuffer = null;
+            nextRenderingBuffer2 = null;
+            inlineTimelineEnabled = true;
+            seekTo(0, false, true);
+        } else {
+            inlineTimelineEnabled = true;
+        }
+        if (resetCachedTimeline || !hasBitmap() && getCurrentProgressMs() == 0) {
+            inlineRestorePositionMs = restorePositionMs;
+            inlineRestoreProgress = restoreProgress;
+        }
+        requestInlineDuration();
+        restoreInlinePosition();
+    }
+
+    @UiThread
+    private void cancelInlineDuration() {
+        inlineTimelineGeneration++;
+        if (inlineDurationTask != null) {
+            inlineDurationTask.cancel(true);
+            inlineDurationTask = null;
+        }
+    }
+
+    @UiThread
+    private void requestInlineDuration() {
+        if (!inlineTimelineEnabled || isRecycled || parents.isEmpty()
+                || inlineDurationTask != null || inlineDurationMs != 0) return;
+        // Sparse/remote preview files are not complete local inputs, even when preallocated.
+        if (stream != null && !stream.isFinishedLoadingFile()) return;
+        File source = stream == null ? path : new File(stream.getFinishedFilePath());
+        int generation = ++inlineTimelineGeneration;
+        inlineDurationTask = InlineVideoDuration.read(source, streamFileSize, duration ->
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (isRecycled || generation != inlineTimelineGeneration || parents.isEmpty()) return;
+                    inlineDurationTask = null;
+                    inlineDurationMs = duration > 0 ? (int) duration : -1;
+                    restoreInlinePosition();
+                    invalidateInternal();
+                }));
+    }
+
+    @UiThread
+    private void restoreInlinePosition() {
+        if (!hasReliableInlineDuration()) return;
+        long position = inlineRestorePositionMs;
+        if (position < 0 && inlineRestoreProgress > 0 && inlineRestoreProgress < .999f) {
+            position = (long) (inlineRestoreProgress * inlineDurationMs);
+        }
+        inlineRestorePositionMs = -1;
+        inlineRestoreProgress = 0;
+        if (position >= 0 && position < inlineDurationMs * .999) seekTo(position, false);
     }
 
     @AnyThread
@@ -1282,13 +1362,14 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
     long cacheGenerateTimestamp;
     Bitmap generatingCacheBitmap;
     AnimatedFileNative cacheGenerateDecoder;
+    private final int[] cacheGenerateMetadata = new int[8];
     int tryCount;
     int lastMetadata;
 
     @Override
     @AnyThread
     public void prepareForGenerateCache() {
-        cacheGenerateDecoder = AnimatedFileNative.createDecoderFrom(path.getAbsolutePath(), metaData, currentAccount, streamFileSize, stream, false);
+        cacheGenerateDecoder = AnimatedFileNative.createDecoderFrom(path.getAbsolutePath(), cacheGenerateMetadata, currentAccount, streamFileSize, stream, false);
     }
 
     @Override
@@ -1311,23 +1392,23 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
             generatingCacheBitmap = Bitmap.createBitmap(metaData[0], metaData[1], Bitmap.Config.ARGB_8888);
         }
         cacheGenerateDecoder.getVideoFrame(generatingCacheBitmap, false, startTime, endTime, this.loop);
-        if (cacheGenerateTimestamp != 0 && (metaData[3] == 0 || cacheGenerateTimestamp > metaData[3])) {
+        if (cacheGenerateTimestamp != 0 && (cacheGenerateMetadata[3] == 0 || cacheGenerateTimestamp > cacheGenerateMetadata[3])) {
             return 0;
         }
-        if (lastMetadata == metaData[3]) {
+        if (lastMetadata == cacheGenerateMetadata[3]) {
             tryCount++;
             if (tryCount > 5) {
                 return 0;
             }
         }
-        lastMetadata = metaData[3];
+        lastMetadata = cacheGenerateMetadata[3];
         bitmap.eraseColor(Color.TRANSPARENT);
         canvas.save();
         float s = (float) renderingWidth / generatingCacheBitmap.getWidth();
         canvas.scale(s, s);
         canvas.drawBitmap(generatingCacheBitmap, 0, 0, null);
         canvas.restore();
-        cacheGenerateTimestamp = metaData[3];
+        cacheGenerateTimestamp = cacheGenerateMetadata[3];
         return 1;
     }
 
@@ -1338,7 +1419,8 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
         }
         Canvas canvas = new Canvas(bitmap);
 
-        AnimatedFileNative tempDecoder = AnimatedFileNative.createDecoderFrom(path.getAbsolutePath(), metaData, currentAccount, streamFileSize, stream, false);
+        int[] firstFrameMetadata = metaData.clone();
+        AnimatedFileNative tempDecoder = AnimatedFileNative.createDecoderFrom(path.getAbsolutePath(), firstFrameMetadata, currentAccount, streamFileSize, stream, false);
         if (tempDecoder == null) {
             return bitmap;
         }

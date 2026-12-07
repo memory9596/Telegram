@@ -5217,7 +5217,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 duration -= duration * currentMessageObject.audioProgress;
             } else if (animation != null) {
                 if (duration != 0) {
-                    duration = Math.max(0, duration - animation.getCurrentProgressMs() / 1000);
+                    duration = Math.max(0, duration - animation.getCurrentPlaybackProgressMs() / 1000);
                 }
                 if (delegate != null && animation.getCurrentProgressMs() >= 3000) {
                     delegate.videoTimerReached();
@@ -15676,16 +15676,20 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     @Override
     public void didSetImage(ImageReceiver imageReceiver, boolean set, boolean thumb, boolean memCache) {
         if (currentMessageObject != null && set) {
-            if (imageReceiver == photoImage && !thumb && currentMessageObject.isVideo() && !currentMessageObject.isLivePhoto()) {
+            if (imageReceiver == photoImage && imageReceiver.getParentObject() == currentMessageObject
+                    && !thumb && currentMessageObject.isVideo() && !currentMessageObject.isLivePhoto()) {
                 AnimatedFileDrawable animation = photoImage.getAnimation();
-                if (animation != null && !animation.hasBitmap() && animation.getCurrentProgressMs() == 0) {
-                    float progress = currentMessageObject.forceSeekTo >= 0 ? currentMessageObject.forceSeekTo : currentMessageObject.getVideoSavedProgress();
-                    if (currentMessageObject.forceSeekTo < 0 && progress == 0 && !currentMessageObject.openedInViewer && currentMessageObject.getDuration() > 0 && currentMessageObject.getVideoStartsTimestamp() > 0) {
-                        progress = (float) (currentMessageObject.getVideoStartsTimestamp() / currentMessageObject.getDuration());
+                if (animation != null) {
+                    long positionMs = currentMessageObject.forceSeekTo >= 0 ? -1
+                            : PhotoViewer.getSavedPositionMs(currentMessageObject);
+                    // Only an explicit seek is a fraction of the corrected timeline.
+                    float progress = currentMessageObject.forceSeekTo >= 0 ? currentMessageObject.forceSeekTo : 0;
+                    if (positionMs < 0 && currentMessageObject.forceSeekTo < 0
+                            && currentMessageObject.getVideoSavedProgress() == 0
+                            && !currentMessageObject.openedInViewer && currentMessageObject.getVideoStartsTimestamp() > 0) {
+                        positionMs = currentMessageObject.getVideoStartsTimestamp() * 1000L;
                     }
-                    if (progress > 0 && progress < 0.999f) {
-                        animation.seekTo((long) (progress * currentMessageObject.getDuration() * 1000), false);
-                    }
+                    animation.enableInlineTimeline(positionMs, progress);
                 }
             }
             if (setCurrentDiceValue(!memCache && !currentMessageObject.wasUnread)) {
@@ -24900,14 +24904,18 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         float progress;
         final AnimatedFileDrawable animation = photoImage.getAnimation();
         if (currentMessageObject.isVideo() && animation != null && animation.hasBitmap() && animation.getDurationMs() > 0) {
-            progress = animation.getCurrentPlaybackProgressMs() / (float) animation.getDurationMs();
+            final int positionMs = animation.getCurrentPlaybackProgressMs();
+            final int durationMs = animation.getDurationMs();
+            progress = positionMs / (float) durationMs;
             if (animation.isPlaybackProgressRunning() && !AndroidUtilities.makingGlobalBlurBitmap) {
                 Choreographer60FpsContent.getInstance().postInvalidateView(this);
             }
             if (!AndroidUtilities.makingGlobalBlurBitmap && !PhotoViewer.isPlayingMessage(currentMessageObject) && !PhotoViewer.isPlayingMessageInPip(currentMessageObject)) {
-                PhotoViewer.saveProgress(currentMessageObject, progress);
+                if (animation.hasReliableInlineDuration()) {
+                    PhotoViewer.saveInlineProgress(currentMessageObject, positionMs, durationMs);
+                }
             }
-        } else if (!currentMessageObject.openedInViewer && currentMessageObject.getVideoStartsTimestamp() != -1) {
+        } else if (!currentMessageObject.openedInViewer && currentMessageObject.getVideoStartsTimestamp() != -1 && currentMessageObject.getDuration() > 0) {
             progress = currentMessageObject.getVideoStartsTimestamp() / (float) currentMessageObject.getDuration();
         } else {
             progress = currentMessageObject.getVideoSavedProgress();

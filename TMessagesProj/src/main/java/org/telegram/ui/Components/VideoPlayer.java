@@ -56,6 +56,7 @@ import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.common.Tracks;
+import androidx.media3.common.Timeline;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.exoplayer.audio.AudioSink;
@@ -286,6 +287,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     private boolean triedReinit;
 
     private Uri currentUri;
+    private long currentVideoByteOffset;
 
     private boolean videoPlayerReady;
     private boolean audioPlayerReady;
@@ -658,6 +660,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         ensurePlayerCreated();
         MediaSource mediaSource = mediaSourceFromUri(uri, videoByteOffset, type);
         player.setMediaSource(mediaSource, true);
+        currentVideoByteOffset = videoByteOffset;
         player.prepare();
     }
 
@@ -905,27 +908,43 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     public int getCurrentQualityIndex() {
         if (videoQualityAuto) {
             try {
-                if (autoIsOriginal) {
+                if (player == null) return -1;
+                if (!currentStreamIsHls && currentQualityUri != null) {
                     for (int j = 0; j < getQualitiesCount(); ++j) {
-                        final Quality q = getQuality(j);
-                        if (q.original) {
+                        if (getQuality(j).uris.contains(currentQualityUri)) {
                             return j;
                         }
                     }
+                    return -1;
                 }
 
-                if (player == null) return -1;
                 final Format format = player.getVideoFormat();
                 if (format == null) return -1;
-                for (int j = 0; j < getQualitiesCount(); j++) {
-                    for (VideoUri uri : getQuality(j).uris) if (uri.docId == format.documentId) return j;
+                int matchedIndex = -1;
+                if (format.documentId != 0) {
+                    for (int j = 0; j < getQualitiesCount(); ++j) {
+                        for (VideoUri uri : getQuality(j).uris) {
+                            if (uri.docId == format.documentId) {
+                                if (matchedIndex != -1 && matchedIndex != j) return -1;
+                                matchedIndex = j;
+                                break;
+                            }
+                        }
+                    }
+                    // A known document must not be replaced by a same-size alternative.
+                    return matchedIndex;
                 }
+                if (format.width <= 0 || format.height <= 0) return -1;
                 for (int j = 0; j < getQualitiesCount(); ++j) {
-                    final Quality q = getQuality(j);
-                    if (!q.original && format.width == q.width && format.height == q.height && format.bitrate == (int) Math.floor(q.uris.get(0).bitrate * 8)) {
-                        return j;
+                    for (VideoUri uri : getQuality(j).uris) {
+                        if (format.width == uri.width && format.height == uri.height) {
+                            if (matchedIndex != -1 && matchedIndex != j) return -1;
+                            matchedIndex = j;
+                            break;
+                        }
                     }
                 }
+                return matchedIndex;
 
 //                final MappingTrackSelector.MappedTrackInfo mapTrackInfo = trackSelector.getCurrentMappedTrackInfo();
 //                for (int renderIndex = 0; renderIndex < mapTrackInfo.getRendererCount(); ++renderIndex) {
@@ -1156,6 +1175,16 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         final int index = getCurrentQualityIndex();
         if (index < 0 || index >= getQualitiesCount()) return null;
         return getQuality(index);
+    }
+
+    // Display only: dimensions do not identify a document for downloads or casting.
+    public int getCurrentQualityP() {
+        final Quality quality = getCurrentQuality();
+        if (quality != null) return quality.p();
+        if (!videoQualityAuto || player == null) return -1;
+        final Format format = player.getVideoFormat();
+        if (format == null || format.width <= 0 || format.height <= 0) return -1;
+        return Quality.p(format.width, format.height);
     }
 
     private Runnable onQualityChangeListener;
@@ -1545,6 +1574,11 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         }
 
         public int p() {
+            return p(width, height);
+        }
+
+        public static int p(int width, int height) {
+            if (width <= 0 || height <= 0) return -1;
             int p = Math.min(width, height);
             if      (Math.abs(p - 2160) < 55) p = 2160;
             else if (Math.abs(p - 1440) < 55) p = 1440;
@@ -1917,6 +1951,30 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         if (audioPlayer != null) {
             audioPlayer.setPlayWhenReady(playWhenReady);
         }
+    }
+
+    /** Returns a prepared, finite local timeline duration, not an index validation result. */
+    public long getLocalVideoDuration(Uri uri, long videoByteOffset) {
+        if (player == null || uri == null || !"file".equalsIgnoreCase(uri.getScheme())
+                || !uri.equals(currentUri) || currentVideoByteOffset != videoByteOffset
+                || videoQualities != null || mixedAudio || loopingMediaSource
+                || !"other".equals(videoType) || currentStreamIsHls
+                || (player.getPlaybackState() != Player.STATE_READY
+                    && player.getPlaybackState() != Player.STATE_ENDED)) {
+            return C.TIME_UNSET;
+        }
+        final Timeline timeline = player.getCurrentTimeline();
+        if (timeline.getWindowCount() != 1) {
+            return C.TIME_UNSET;
+        }
+        final Timeline.Window window = timeline.getWindow(0, new Timeline.Window());
+        if (window.isPlaceholder || window.isDynamic || window.isLive()
+                || window.mediaItem.localConfiguration == null
+                || !uri.equals(window.mediaItem.localConfiguration.uri)) {
+            return C.TIME_UNSET;
+        }
+        final long durationMs = window.getDurationMs();
+        return durationMs > 0 ? durationMs : C.TIME_UNSET;
     }
 
     public long getDuration() {

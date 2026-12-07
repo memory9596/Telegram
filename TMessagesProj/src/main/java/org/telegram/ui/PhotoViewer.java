@@ -1126,6 +1126,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     private float seekToProgressPending;
     private String shouldSavePositionForCurrentVideo;
     private String shouldSavePositionForCurrentVideoShortTerm;
+    private long inlineSavedPositionPendingMs = -1;
+    private MessageObject inlineSavedPositionMessage;
+    private VideoPlayer inlineSavedPositionPlayer;
     private static final HashMap<String, SavedVideoPosition> savedVideoPositions = new HashMap<>();
     private long lastSaveTime;
     private float seekToProgressPending2;
@@ -1362,6 +1365,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
         public float position;
         public long timestamp;
+        public long positionMs = -1;
+        public long durationMs;
 
         public SavedVideoPosition(float position, long timestamp) {
             this.position = position;
@@ -1375,11 +1380,18 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             if (url.startsWith("video")) {
                 if (videoPlayer != null && currentMessageObject != null) {
                     int seconds = Utilities.parseInt(url);
-                    if (videoPlayer.getDuration() == C.TIME_UNSET) {
-                        seekToProgressPending = seconds / (float) currentMessageObject.getDuration();
+                    final long durationMs = videoPlayer.getDuration();
+                    if (durationMs <= 0) {
+                        final double messageDuration = currentMessageObject.getDuration();
+                        seekToProgressPending = messageDuration > 0
+                                ? (float) Math.max(0, Math.min(1, seconds / messageDuration)) : 0;
+                        if (messageDuration <= 0) {
+                            videoPlayer.seekTo(Math.max(0, seconds * 1000L));
+                        }
                     } else {
-                        videoPlayer.seekTo(seconds * 1000L);
-                        videoPlayerSeekbar.setProgress(seconds * 1000L / (float) videoPlayer.getDuration(), true);
+                        final long positionMs = Math.max(0, Math.min(durationMs, seconds * 1000L));
+                        videoPlayer.seekTo(positionMs);
+                        videoPlayerSeekbar.setProgress(positionMs / (float) durationMs, true);
                         videoPlayerSeekbarView.invalidate();
                     }
                 }
@@ -1565,9 +1577,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 if (shouldSavePositionForCurrentVideoShortTerm != null && getVideoDuration() > 0) {
                     saveProgress(currentMessageObject, getCurrentVideoPosition() / (float) getVideoDuration());
                 }
-                if (isCurrentVideo) {
+                if (isCurrentVideo && getVideoDuration() > 0) {
                     if (!videoTimelineView.isDragging()) {
-                        float progress = getCurrentVideoPosition() / (float) getVideoDuration();
+                        float progress = Math.max(0, Math.min(1, getCurrentVideoPosition() / (float) getVideoDuration()));
                         if (shownControlsByEnd && !actionBarWasShownBeforeByEnd) {
                             progress = 0;
                         }
@@ -9317,7 +9329,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         galleryButton.setRightIcon(0);
         chooseSpeedLayout.setVisibility(View.GONE);
         videoQualityLayout.setVisibility(View.VISIBLE);
-        final VideoPlayer.Quality currentQuality = videoPlayer.getCurrentQuality();
+        final int currentQualityP = videoPlayer.getCurrentQualityP();
         final int qualityIndexSelected = videoPlayer.getCurrentQualityIndex();
         final int firstQuality = -1;
         if (photoQualityItemsDisplayed || videoPlayer.getQualitiesCount() - firstQuality != videoQualityItems.size()) {
@@ -9465,15 +9477,15 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             }
         }
         String t = "";
-        if (currentQuality != null) {
-            if (currentQuality.p() >= 2000) {
+        if (currentQualityP > 0) {
+            if (currentQualityP >= 2000) {
                 t = LocaleController.getString(R.string.Quality2160Short);
-            } else if (currentQuality.p() >= 1000) {
+            } else if (currentQualityP >= 1000) {
                 t = LocaleController.getString(R.string.Quality1080Short);
-            } else if (currentQuality.p() >= 700) {
+            } else if (currentQualityP >= 700) {
                 t = LocaleController.getString(R.string.Quality720Short);
             } else {
-                t = currentQuality.p() + "p";
+                t = currentQualityP + "p";
             }
         }
         videoItemIcon.bottomText.setText(t, true);
@@ -10701,6 +10713,28 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         return caption;
     }
 
+    private boolean syncVideoTimelineDuration() {
+        if (inPreview || currentLoadingVideoRunnable != null || videoPlayer == null
+                || videoTimelineSourceUri == null || videoTimelineView == null
+                || videoTimelineViewContainer.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        // Metadata remains the fallback until this exact local source has a ready timeline.
+        final long durationMs = videoPlayer.getLocalVideoDuration(videoTimelineSourceUri, videoTimelineSourceOffset);
+        if (durationMs <= 0 || (long) videoDuration == durationMs && videoTimelineView.getLength() == durationMs) {
+            return false;
+        }
+        // Embedded clips use a different extractor configuration; retain the conflict guard.
+        final long metadataDurationMs = (long) videoDuration;
+        if (videoTimelineSourceOffset != 0 && metadataDurationMs > 0
+                && Math.abs(durationMs - metadataDurationMs) > Math.max(100L, metadataDurationMs / 100)) {
+            return false;
+        }
+        videoDuration = durationMs;
+        videoTimelineView.setVideoDuration(durationMs);
+        return true;
+    }
+
     private void updateVideoPlayerTime() {
         Arrays.fill(videoPlayerCurrentTime, 0);
         Arrays.fill(videoPlayerTotalTime, 0);
@@ -10710,12 +10744,15 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 current = 0;
             }
             long total = Math.max(0, videoPlayer.getDuration());
+            if (syncVideoTimelineDuration()) {
+                updateWidthHeightBitrateForCompression();
+                updateVideoInfo();
+            }
             if (!inPreview && videoTimelineViewContainer.getVisibility() == View.VISIBLE) {
-                total *= (videoTimelineView.getRightProgress() - videoTimelineView.getLeftProgress());
-                current -= videoTimelineView.getLeftProgress() * total;
-                if (current > total) {
-                    current = total;
-                }
+                final long trimStart = (long) (videoTimelineView.getLeftProgress() * total);
+                final long trimEnd = (long) (videoTimelineView.getRightProgress() * total);
+                total = Math.max(0, trimEnd - trimStart);
+                current = Math.max(0, Math.min(total, current - trimStart));
             }
             current /= 1000;
             total /= 1000;
@@ -10730,11 +10767,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             }
             long total = Math.max(0, photoViewerWebView.getVideoDuration());
             if (!inPreview && videoTimelineViewContainer.getVisibility() == View.VISIBLE) {
-                total *= (videoTimelineView.getRightProgress() - videoTimelineView.getLeftProgress());
-                current -= videoTimelineView.getLeftProgress() * total;
-                if (current > total) {
-                    current = total;
-                }
+                final long trimStart = (long) (videoTimelineView.getLeftProgress() * total);
+                final long trimEnd = (long) (videoTimelineView.getRightProgress() * total);
+                total = Math.max(0, trimEnd - trimStart);
+                current = Math.max(0, Math.min(total, current - trimStart));
             }
             current /= 1000;
             total /= 1000;
@@ -10982,6 +11018,21 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 keepScreenOnFlagSet = false;
             } catch (Exception e) {
                 FileLog.e(e);
+            }
+        }
+        if (playbackState == ExoPlayer.STATE_READY && inlineSavedPositionPendingMs >= 0) {
+            boolean restore = videoPlayer != null && videoPlayer == inlineSavedPositionPlayer
+                    && currentMessageObject != null && currentMessageObject == inlineSavedPositionMessage
+                    && currentMessageObject.forceSeekTo < 0 && seekToProgressPending == 0;
+            long durationMs = restore ? getVideoDuration() : 0;
+            if (!restore || durationMs > 0) {
+                long positionMs = inlineSavedPositionPendingMs;
+                inlineSavedPositionPendingMs = -1;
+                inlineSavedPositionMessage = null;
+                inlineSavedPositionPlayer = null;
+                if (restore && positionMs > 0 && positionMs < durationMs * .999) {
+                    videoPlayer.seekTo(positionMs);
+                }
             }
         }
         if (playbackState == ExoPlayer.STATE_READY || playbackState == ExoPlayer.STATE_IDLE) {
@@ -11493,6 +11544,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         shouldSavePositionForCurrentVideo = null;
         shouldSavePositionForCurrentVideoShortTerm = null;
         lastSaveTime = 0;
+        inlineSavedPositionPendingMs = -1;
+        inlineSavedPositionMessage = null;
+        inlineSavedPositionPlayer = null;
         if (newPlayerCreated) {
             videoPlayer.setSparseVideoPlaybackEnabled(sparsePlaybackEnabled, sparsePlayback ? uri : null);
             seekToProgressPending = seekToProgressPending2;
@@ -11504,26 +11558,19 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 final int duration = (int) currentMessageObject.getDuration();
                 final String name = currentMessageObject.getFileNameFast();
                 if (!TextUtils.isEmpty(name)) {
-                    if (duration > 0) {
-                        SavedVideoPosition videoPosition = savedVideoPositions.get(name);
-                        if (currentMessageObject.forceSeekTo < 0 && videoPosition != null) {
-                            float pos = videoPosition.position;
-                            if (pos > 0 && pos < 0.999f) {
-                                currentMessageObject.forceSeekTo = pos;
-                                videoPlayerSeekbar.setProgress(pos);
-                            }
+                    if (currentMessageObject.forceSeekTo < 0 && seekToProgressPending == 0
+                            && (savedVideoPositions.containsKey(name) || duration >= 5 * 60)) {
+                        long positionMs = getSavedPositionMs(currentMessageObject);
+                        if (positionMs >= 0) {
+                            inlineSavedPositionPendingMs = positionMs;
+                            inlineSavedPositionMessage = currentMessageObject;
+                            inlineSavedPositionPlayer = videoPlayer;
                         }
+                    }
+                    if (duration > 0 || inlineSavedPositionPendingMs >= 0) {
                         shouldSavePositionForCurrentVideoShortTerm = name;
                     }
                     if (duration >= 5 * 60) {
-                        if (currentMessageObject.forceSeekTo < 0 && !savedVideoPositions.containsKey(name)) {
-                            SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("media_saved_pos", Activity.MODE_PRIVATE);
-                            float pos = preferences.getFloat(name, -1);
-                            if (pos > 0 && pos < 0.999f) {
-                                currentMessageObject.forceSeekTo = pos;
-                                videoPlayerSeekbar.setProgress(pos);
-                            }
-                        }
                         shouldSavePositionForCurrentVideo = name;
                     }
                 }
@@ -11761,6 +11808,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     }
 
     private void releasePlayer(boolean onClose) {
+        inlineSavedPositionPendingMs = -1;
+        inlineSavedPositionMessage = null;
+        inlineSavedPositionPlayer = null;
         playerCaptionsQualityUri = null;
         AndroidUtilities.cancelRunOnUIThread(retryPlayerCaptionsVideo);
         if (playerCaptions != null) {
@@ -16709,6 +16759,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 currentThumb = null;
             }
         }
+        videoTimelineSourceUri = null;
         openingPhotoPreviewSize = null;
         openingWithMediaPreviewQuality = false;
         currentFileNames[0] = getFileName(index);
@@ -22181,6 +22232,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     private float avatarStartProgress;
 
     private Runnable currentLoadingVideoRunnable;
+    private Uri videoTimelineSourceUri;
+    private long videoTimelineSourceOffset;
     private MessageObject videoPreviewMessageObject;
     private boolean tryStartRequestPreviewOnFinish;
     private boolean loadInitialVideo;
@@ -22756,6 +22809,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             Utilities.globalQueue.cancelRunnable(currentLoadingVideoRunnable);
             currentLoadingVideoRunnable = null;
         }
+        videoDuration = 0;
+        videoTimelineSourceUri = Uri.fromFile(new File(videoPath));
+        videoTimelineSourceOffset = videoPathOffset;
         videoTimelineView.setVideoPath(videoPath, videoPathOffset, start, end, livePhotoTimestampUs);
         videoPreviewMessageObject = null;
         muteVideo = muted || sendPhotoType == SELECT_TYPE_AVATAR;
@@ -22800,6 +22856,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     currentLoadingVideoRunnable = null;
                     audioFramesSize = params[AnimatedFileInfo.PARAM_NUM_AUDIO_FRAME_SIZE];
                     videoDuration = params[AnimatedFileInfo.PARAM_NUM_DURATION];
+                    videoTimelineView.setVideoDuration((long) videoDuration);
+                    if (videoPlayer != null) {
+                        syncVideoTimelineDuration();
+                    }
                     videoFramerate = params[AnimatedFileInfo.PARAM_NUM_FRAMERATE];
                     videoFramesSize = (long) (bitrate / 8 * videoDuration / 1000);
 
@@ -24444,7 +24504,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     }
 
     public static void saveProgress(MessageObject msg, float progress) {
-        if (msg == null || !msg.isVideo() || msg.isLivePhoto() || msg.getDuration() <= 0 || !Float.isFinite(progress)) {
+        if (msg == null || !msg.isVideo() || msg.isLivePhoto()
+                || !Double.isFinite(msg.getDuration()) || msg.getDuration() <= 0 || !Float.isFinite(progress)) {
             return;
         }
         final String name = msg.getFileNameFast();
@@ -24457,11 +24518,55 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             savedVideoPositions.put(name, new SavedVideoPosition(progress, SystemClock.elapsedRealtime()));
         } else {
             videoPosition.position = progress;
+            videoPosition.positionMs = -1;
+            videoPosition.durationMs = 0;
             videoPosition.timestamp = SystemClock.elapsedRealtime();
         }
         if (msg.cachedSavedTimestamp == null) {
             msg.cachedSavedTimestamp = progress;
         }
+    }
+
+    /** Stores a sample-derived inline position without reinterpreting an old percentage. */
+    public static void saveInlineProgress(MessageObject msg, long positionMs, long durationMs) {
+        if (msg == null || !msg.isVideo() || msg.isLivePhoto() || durationMs <= 0) return;
+        String name = msg.getFileNameFast();
+        if (TextUtils.isEmpty(name)) return;
+        positionMs = Math.max(0, Math.min(positionMs, durationMs));
+        float progress = positionMs / (float) durationMs;
+        long now = SystemClock.elapsedRealtime();
+        SavedVideoPosition saved = savedVideoPositions.get(name);
+        if (saved == null) {
+            saved = new SavedVideoPosition(progress, now);
+            savedVideoPositions.put(name, saved);
+        } else {
+            saved.position = progress;
+            saved.timestamp = now;
+        }
+        saved.positionMs = positionMs;
+        saved.durationMs = durationMs;
+        if (msg.cachedSavedTimestamp == null) {
+            msg.cachedSavedTimestamp = progress;
+        }
+    }
+
+    public static long getSavedPositionMs(MessageObject msg) {
+        if (msg == null || !msg.isVideo() || msg.isLivePhoto() || msg.forceSeekTo >= 0) return -1;
+        String name = msg.getFileNameFast();
+        if (TextUtils.isEmpty(name)) return -1;
+        SavedVideoPosition saved = savedVideoPositions.get(name);
+        if (saved != null && saved.positionMs >= 0) {
+            // Keep the existing policy of restarting completed videos from the beginning.
+            return saved.durationMs > 0 && saved.positionMs > 0
+                    && saved.positionMs < saved.durationMs * .999 ? saved.positionMs : -1;
+        }
+        // Convert legacy memory/preferences records on their original message-duration basis.
+        // Only explicit seek fractions may later be applied to a corrected timeline.
+        float progress = saved != null ? saved.position : getSavedProgress(msg);
+        double durationMs = msg.getDuration() * 1000;
+        return Float.isFinite(progress) && progress > 0 && progress < .999f
+                && Double.isFinite(durationMs) && durationMs > 0 && durationMs < Long.MAX_VALUE
+                ? (long) (progress * durationMs) : -1;
     }
 
     public static float getSavedProgressFast(MessageObject msg) {
