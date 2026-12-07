@@ -1,0 +1,302 @@
+diff --git a/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java b/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java
+index 4c57306a92b7842f28a95e47cf9871a63aaaf753..4ecae494370e287806467f1e2c6a9ba21cb27a7f 100644
+--- a/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java
++++ b/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/FragmentedMp4Extractor.java
+@@ -301,6 +301,20 @@ public class FragmentedMp4Extractor implements Extractor {
+   private boolean sidxReferenceConflict;
+   private boolean[] sidxReferenceHasMedia = new boolean[0];
+   private boolean restartSidxValidation;
++  private boolean metadataOnly;
++  private long metadataEndTimeUs;
++  private boolean metadataComplete;
++
++  /** Reads finite local fragment metadata through EOF without reading media payloads. */
++  public void setReadFragmentMetadataOnly() {
++    metadataOnly = true;
++  }
++
++  /** Returns an edited presentation end only after the metadata scan reaches EOF. */
++  public long getFragmentMetadataDurationUs() {
++    return metadataOnly && metadataComplete && fragmentIndexComplete && metadataEndTimeUs > 0
++        ? metadataEndTimeUs : C.TIME_UNSET;
++  }
+ 
+   /**
+    * @deprecated Use {@link #FragmentedMp4Extractor(SubtitleParser.Factory)} instead
+@@ -556,6 +570,10 @@ public class FragmentedMp4Extractor implements Extractor {
+ 
+   @Override
+   public void seek(long position, long timeUs) {
++    if (metadataOnly) {
++      metadataComplete = false;
++      metadataEndTimeUs = 0;
++    }
+     resetTrackFragmentInfo();
+     pendingMetadataSampleInfos.clear();
+     pendingMetadataSampleBytes = 0;
+@@ -605,7 +623,7 @@ public class FragmentedMp4Extractor implements Extractor {
+         seekPosition.position = input.getPosition();
+         return RESULT_SEEK;
+       }
+-      if (shouldResumeFragmentReading()) {
++      if (!metadataOnly && shouldResumeFragmentReading()) {
+         SeekMap seekMap =
+             fragmentScanReplacementSeekMap != null
+                 ? fragmentScanReplacementSeekMap
+@@ -631,6 +649,14 @@ public class FragmentedMp4Extractor implements Extractor {
+       switch (parserState) {
+         case STATE_READING_ATOM_HEADER:
+           if (!readAtomHeader(input, seekPosition)) {
++            if (metadataOnly) {
++              if (input.getLength() == C.LENGTH_UNSET
++                  || input.getPosition() != input.getLength()
++                  || !containerAtoms.isEmpty()) {
++                throw ParserException.createForMalformedContainer("Incomplete local metadata", null);
++              }
++              metadataComplete = true;
++            }
+             if (seekPositionBeforeSidxProcessing != C.INDEX_UNSET) {
+               seekPosition.position = seekPositionBeforeSidxProcessing;
+               seekPositionBeforeSidxProcessing = C.INDEX_UNSET;
+@@ -648,6 +674,9 @@ public class FragmentedMp4Extractor implements Extractor {
+                   outputFragmentIndexSeekMap();
+                 }
+                 finishSidxValidation();
++                if (metadataOnly) {
++                  return RESULT_END_OF_INPUT;
++                }
+                 if (isBuildingFragmentIndex) {
+                   continue;
+                 }
+@@ -673,14 +702,14 @@ public class FragmentedMp4Extractor implements Extractor {
+           }
+           break;
+         case STATE_READING_ATOM_PAYLOAD:
+-          if (isBuildingFragmentIndex && atomData == null && containerAtoms.isEmpty()) {
++          if ((metadataOnly || isBuildingFragmentIndex) && atomData == null && containerAtoms.isEmpty()) {
+             long endPosition = input.getPosition() + (atomSize - atomHeaderBytesRead);
+             return skipToAtomEnd(input, endPosition, seekPosition);
+           }
+           readAtomPayload(input);
+           break;
+         case STATE_READING_ENCRYPTION_DATA:
+-          if (isBuildingFragmentIndex) {
++          if (metadataOnly || isBuildingFragmentIndex) {
+             return skipToAtomEnd(input, endOfMdatPosition, seekPosition);
+           }
+           readEncryptionData(input);
+@@ -779,6 +808,12 @@ public class FragmentedMp4Extractor implements Extractor {
+       }
+     }
+ 
++    if (metadataOnly && (input.getLength() == C.LENGTH_UNSET
++        || atomSize > input.getLength() - input.getPosition() + atomHeaderBytesRead
++        || (!containerAtoms.isEmpty()
++            && atomSize > containerAtoms.peek().endPosition - input.getPosition() + atomHeaderBytesRead))) {
++      throw ParserException.createForMalformedContainer("Truncated local metadata", null);
++    }
+     if (atomSize < atomHeaderBytesRead) {
+       if (atomType == Mp4Box.TYPE_free && atomHeaderBytesRead == Mp4Box.HEADER_SIZE) {
+         // Workaround for writers that could create a malformed 'free' box with a size less than
+@@ -818,7 +853,8 @@ public class FragmentedMp4Extractor implements Extractor {
+                 && input.getLength() != C.LENGTH_UNSET
+                 && sideloadedTrack == null;
+         @Nullable TrackBundle indexTrack = canBuildFragmentIndex ? getFragmentIndexTrack() : null;
+-        if (pendingSidxValidation == null
++        if (!metadataOnly
++            && pendingSidxValidation == null
+             && input.getLength() != C.LENGTH_UNSET
+             && input.getLength() - atomPosition >= MFRO_FIXED_BOX_SIZE
+             && seekPositionBeforeMfraProcessing == C.INDEX_UNSET
+@@ -873,9 +909,9 @@ public class FragmentedMp4Extractor implements Extractor {
+         throw ParserException.createForUnsupportedContainerFeature(
+             "Leaf atom defines extended atom size (unsupported).");
+       }
+-      if (atomSize > Integer.MAX_VALUE) {
++      if (atomSize > Integer.MAX_VALUE || (metadataOnly && atomSize > 8 * 1024 * 1024)) {
+         throw ParserException.createForUnsupportedContainerFeature(
+-            "Leaf atom with length > 2147483647 (unsupported).");
++            "Leaf atom exceeds metadata budget.");
+       }
+       ParsableByteArray atomData = new ParsableByteArray((int) atomSize);
+       System.arraycopy(atomHeader.getData(), 0, atomData.getData(), 0, Mp4Box.HEADER_SIZE);
+@@ -1027,6 +1063,13 @@ public class FragmentedMp4Extractor implements Extractor {
+       for (int i = 0; i < trackCount; i++) {
+         TrackSampleTable sampleTable = sampleTables.get(i);
+         Track track = sampleTable.track;
++        if (metadataOnly && (track.type == C.TRACK_TYPE_AUDIO || track.type == C.TRACK_TYPE_VIDEO)
++            && track.editListMediaTimes != null
++            && (track.editListMediaTimes.length() != 1
++                || track.editListMediaTimes.get(0) < 0
++                || !isEdtsListDurationForEntireMediaTimeline(track))) {
++          throw ParserException.createForUnsupportedContainerFeature("Unsupported preview edit list");
++        }
+         if (!track.shouldBeExposed) {
+           continue;
+         }
+@@ -1099,13 +1142,24 @@ public class FragmentedMp4Extractor implements Extractor {
+     // The index flag is only needed by the fragment parser while collecting sample durations.
+     @Flags
+     int fragmentFlags =
+-        fragmentIndexSeekMap != null && (durationUs == C.TIME_UNSET || pendingSidxValidation != null)
++        fragmentIndexSeekMap != null && (metadataOnly || durationUs == C.TIME_UNSET || pendingSidxValidation != null)
+             ? flags
+             : flags & ~FLAG_ENABLE_INDEX_SEEKING;
+     parseMoof(moof, trackBundles, sideloadedTrack != null, fragmentFlags, scratchBytes);
++    if (metadataOnly && fragmentIndexSeekMap == null) {
++      throw ParserException.createForUnsupportedContainerFeature("Not a finite fragmented timeline");
++    }
+     if (fragmentIndexSeekMap != null) {
+       updateFragmentIndex();
+     }
++    if (metadataOnly) {
++      for (int i = 0; i < trackBundles.size(); i++) {
++        TrackBundle bundle = trackBundles.valueAt(i);
++        if (isAudioVideoTrack(bundle)) {
++          metadataEndTimeUs = max(metadataEndTimeUs, bundle.fragmentEndTimeUs);
++        }
++      }
++    }
+     if (isBuildingFragmentIndex) {
+       return;
+     }
+@@ -1189,7 +1243,7 @@ public class FragmentedMp4Extractor implements Extractor {
+       sidxReferenceEndsUs = new long[0];
+       sidxReferenceHasMedia = new boolean[0];
+     }
+-    isBuildingFragmentIndex = durationUs == C.TIME_UNSET && !fragmentIndexComplete;
++    isBuildingFragmentIndex = metadataOnly || (durationUs == C.TIME_UNSET && !fragmentIndexComplete);
+     outputFragmentIndexSeekMap();
+   }
+ 
+@@ -2008,6 +2062,9 @@ public class FragmentedMp4Extractor implements Extractor {
+   @Nullable
+   private Pair<Long, ChunkIndex> readSidx(ParsableByteArray atom, ExtractorInput input)
+       throws ParserException {
++    if (metadataOnly) {
++      return null; // The duration is derived from samples, never from sidx or movie headers.
++    }
+     long inputPosition = input.getPosition();
+     if ((flags & FLAG_ENABLE_INDEX_SEEKING) == 0) {
+       return parseSidx(atom, inputPosition);
+diff --git a/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/Mp4Extractor.java b/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/Mp4Extractor.java
+index 98f6e8bc76a91d4689d4bc2d6016a0386543402d..8c1e8229bb974048dc438bda466fec91698602ce 100644
+--- a/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/Mp4Extractor.java
++++ b/libraries/extractor/src/main/java/androidx/media3/extractor/mp4/Mp4Extractor.java
+@@ -270,6 +270,10 @@ public final class Mp4Extractor implements Extractor {
+   private long axteAtomOffset;
+   private boolean readingAuxiliaryTracks;
+   private boolean moovAtomProcessed;
++  private boolean metadataOnly;
++  private long metadataDurationUs = C.TIME_UNSET;
++  private long metadataSampleEndPosition;
++  private boolean metadataComplete;
+   private int chapterTrackIndex;
+   private int chapterSampleIndex;
+ 
+@@ -375,8 +379,23 @@ public final class Mp4Extractor implements Extractor {
+             : output;
+   }
+ 
++  /** Reads the edited sample-table timeline without reading media payloads. */
++  public void setReadSampleMetadataOnly() {
++    metadataOnly = true;
++  }
++
++  /** Returns a sample-table duration only after the entire finite input has been validated. */
++  public long getSampleMetadataDurationUs() {
++    return metadataOnly && metadataComplete ? metadataDurationUs : C.TIME_UNSET;
++  }
++
+   @Override
+   public void seek(long position, long timeUs) {
++    if (metadataOnly) {
++      metadataComplete = false;
++      metadataDurationUs = C.TIME_UNSET;
++      metadataSampleEndPosition = 0;
++    }
+     containerAtoms.clear();
+     atomHeaderBytesRead = 0;
+     sampleTrackIndex = C.INDEX_UNSET;
+@@ -415,13 +434,30 @@ public final class Mp4Extractor implements Extractor {
+ 
+   @Override
+   public int read(ExtractorInput input, PositionHolder seekPosition) throws IOException {
+-    if (omitTrackSampleTable && moovAtomProcessed) {
++    if (omitTrackSampleTable && moovAtomProcessed && !metadataOnly) {
+       return RESULT_END_OF_INPUT;
+     }
+     while (true) {
++      if (metadataOnly
++          && moovAtomProcessed
++          && (parserState == STATE_READING_SAMPLE
++              || parserState == STATE_READING_QUICKTIME_CHAPTERS)) {
++        // Continue through physical EOF, skipping payloads even when moov precedes mdat.
++        enterReadingAtomHeaderState();
++      }
+       switch (parserState) {
+         case STATE_READING_ATOM_HEADER:
+           if (!readAtomHeader(input)) {
++            if (metadataOnly) {
++              if (!moovAtomProcessed
++                  || !containerAtoms.isEmpty()
++                  || input.getLength() == C.LENGTH_UNSET
++                  || input.getPosition() != input.getLength()
++                  || metadataSampleEndPosition > input.getLength()) {
++                throw ParserException.createForMalformedContainer("Incomplete local samples", null);
++              }
++              metadataComplete = true;
++            }
+             return RESULT_END_OF_INPUT;
+           }
+           break;
+@@ -495,6 +531,12 @@ public final class Mp4Extractor implements Extractor {
+       }
+     }
+ 
++    if (metadataOnly && (input.getLength() == C.LENGTH_UNSET
++        || atomSize > input.getLength() - input.getPosition() + atomHeaderBytesRead
++        || (!containerAtoms.isEmpty()
++            && atomSize > containerAtoms.peek().endPosition - input.getPosition() + atomHeaderBytesRead))) {
++      throw ParserException.createForMalformedContainer("Truncated local metadata", null);
++    }
+     if (atomSize < atomHeaderBytesRead) {
+       if (atomType == Mp4Box.TYPE_free && atomHeaderBytesRead == Mp4Box.HEADER_SIZE) {
+         // Workaround for writers that could create a malformed 'free' box with a size less than
+@@ -523,6 +565,9 @@ public final class Mp4Extractor implements Extractor {
+       // lengths greater than Integer.MAX_VALUE.
+       checkState(atomHeaderBytesRead == Mp4Box.HEADER_SIZE);
+       checkState(atomSize <= Integer.MAX_VALUE);
++      if (metadataOnly && atomSize > 8 * 1024 * 1024) {
++        throw ParserException.createForUnsupportedContainerFeature("Leaf atom exceeds metadata budget");
++      }
+       ParsableByteArray atomData = new ParsableByteArray((int) atomSize);
+       System.arraycopy(atomHeader.getData(), 0, atomData.getData(), 0, Mp4Box.HEADER_SIZE);
+       this.atomData = atomData;
+@@ -562,7 +607,7 @@ public final class Mp4Extractor implements Extractor {
+         fileType = FILE_TYPE_QUICKTIME;
+       }
+       // We don't need the data. Skip or seek, depending on how large the atom is.
+-      if (atomPayloadSize < RELOAD_MINIMUM_SEEK_DISTANCE) {
++      if (!metadataOnly && atomPayloadSize < RELOAD_MINIMUM_SEEK_DISTANCE) {
+         input.skipFully((int) atomPayloadSize);
+       } else {
+         positionHolder.position = input.getPosition() + atomPayloadSize;
+@@ -708,6 +753,17 @@ public final class Mp4Extractor implements Extractor {
+         continue;
+       }
+       Track track = trackSampleTable.track;
++      if (metadataOnly && (track.type == C.TRACK_TYPE_AUDIO || track.type == C.TRACK_TYPE_VIDEO)) {
++        for (int sampleIndex = 0; sampleIndex < trackSampleTable.sampleCount; sampleIndex++) {
++          long offset = trackSampleTable.offsets[sampleIndex];
++          int size = trackSampleTable.sizes[sampleIndex];
++          if (offset < 0 || size < 0 || offset > Long.MAX_VALUE - size) {
++            throw ParserException.createForMalformedContainer("Invalid local sample range", null);
++          }
++          metadataSampleEndPosition = max(metadataSampleEndPosition, offset + size);
++        }
++        metadataDurationUs = max(metadataDurationUs, trackSampleTable.durationUs);
++      }
+       if (!track.shouldBeExposed) {
+         continue;
+       }
