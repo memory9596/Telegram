@@ -489,6 +489,7 @@ public class VideoTimelinePlayView extends View {
 
     public void setVideoPath(String path, long pathOffset, float left, float right, long livePhotoTimestampUs) {
         destroy();
+        videoLength = 0;
         mediaMetadataRetriever = new MediaMetadataRetriever();
         isLivePhoto = pathOffset > 0;
         videoPath = path;
@@ -530,13 +531,21 @@ public class VideoTimelinePlayView extends View {
                     videoHeight = temp;
                 }
             }
-            if (isLivePhoto) {
+            if (isLivePhoto && videoLength > 0) {
                 progressPreview = (float) ((livePhotoTimestampUs / 1000.0) / videoLength);
             }
         } catch (Exception e) {
             FileLog.e(e);
         }
         invalidate();
+    }
+
+    public void setVideoDuration(long durationMs) {
+        if (durationMs <= 0 || videoLength == durationMs) {
+            return;
+        }
+        videoLength = durationMs;
+        clearFrames();
     }
 
     public long getLength() {
