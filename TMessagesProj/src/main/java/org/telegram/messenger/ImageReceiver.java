@@ -317,6 +317,16 @@ public class ImageReceiver implements NotificationCenter.NotificationCenterDeleg
     private float imageX, imageY, imageW, imageH;
     private float sideClip;
     private final RectF drawRegion = new RectF();
+    // Geometry from one completed foreground draw; coordinates may move before the next draw.
+    private final RectF transitionDrawRegion = new RectF();
+    private float transitionImageX, transitionImageY, transitionImageW, transitionImageH;
+    private float transitionSideClip;
+    private java.lang.ref.WeakReference<Drawable> transitionDrawable;
+    private java.lang.ref.WeakReference<Bitmap> transitionBitmap;
+    private int transitionDrawableWidth, transitionDrawableHeight;
+    private int transitionOrientation, transitionInvert;
+    private boolean transitionAspectFit, transitionCenterRotation;
+    private boolean transitionGeometryValid;
     private boolean isVisible = true;
     private boolean isAspectFit;
     private boolean forcePreview;
@@ -1289,6 +1299,9 @@ public class ImageReceiver implements NotificationCenter.NotificationCenterDeleg
             colorFilter = this.colorFilter;
             roundRadius = this.roundRadius;
         }
+        if (backgroundThreadDrawHolder == null) {
+            transitionGeometryValid = false;
+        }
         if (!useRoundRadius) roundRadius = emptyRoundRadius;
         if (drawable instanceof BitmapDrawable) {
             BitmapDrawable bitmapDrawable = (BitmapDrawable) drawable;
@@ -1757,6 +1770,30 @@ public class ImageReceiver implements NotificationCenter.NotificationCenterDeleg
                     svgDrawable.setParent(null);
                 }
             }
+        }
+        if (backgroundThreadDrawHolder == null && drawable instanceof BitmapDrawable) {
+            transitionDrawRegion.set(drawRegion);
+            transitionImageX = imageX;
+            transitionImageY = imageY;
+            transitionImageW = imageW;
+            transitionImageH = imageH;
+            transitionSideClip = sideClip;
+            if (transitionDrawable == null || transitionDrawable.get() != drawable) {
+                transitionDrawable = new java.lang.ref.WeakReference<>(drawable);
+            }
+            if (!(drawable instanceof AnimatedFileDrawable) && !(drawable instanceof RLottieDrawable)) {
+                Bitmap bitmap = ((BitmapDrawable) drawable).getBitmap();
+                if (transitionBitmap == null || transitionBitmap.get() != bitmap) {
+                    transitionBitmap = new java.lang.ref.WeakReference<>(bitmap);
+                }
+            }
+            transitionGeometryValid = true;
+            transitionDrawableWidth = drawable.getIntrinsicWidth();
+            transitionDrawableHeight = drawable.getIntrinsicHeight();
+            transitionOrientation = orientation;
+            transitionInvert = invert;
+            transitionAspectFit = isAspectFit;
+            transitionCenterRotation = centerRotation;
         }
     }
 
@@ -2469,6 +2506,35 @@ public class ImageReceiver implements NotificationCenter.NotificationCenterDeleg
 
     public RectF getDrawRegion() {
         return drawRegion;
+    }
+
+    /** Returns paired draw geometry at the current position, or null if a new draw is required. */
+    public RectF getDrawRegionForTransition() {
+        Drawable drawable = getDrawable();
+        boolean thumb = drawable == currentThumbDrawable || drawable == staticThumbDrawable;
+        if (!transitionGeometryValid || drawable == null || transitionDrawable == null
+                || drawable != transitionDrawable.get() || forcePreview || forceNotMedia
+                || imageW != transitionImageW || imageH != transitionImageH
+                || sideClip != transitionSideClip || isAspectFit != transitionAspectFit
+                || centerRotation != transitionCenterRotation
+                || (thumb ? thumbOrientation : imageOrientation) != transitionOrientation
+                || (thumb ? thumbInvert : imageInvert) != transitionInvert
+                || drawable.getIntrinsicWidth() != transitionDrawableWidth
+                || drawable.getIntrinsicHeight() != transitionDrawableHeight
+                || !(imageW > 0 && imageH > 0) || transitionDrawRegion.isEmpty()) {
+            return null;
+        }
+        if (drawable instanceof BitmapDrawable && !(drawable instanceof AnimatedFileDrawable)
+                && !(drawable instanceof RLottieDrawable)) {
+            Bitmap bitmap = ((BitmapDrawable) drawable).getBitmap();
+            if (bitmap == null || bitmap.isRecycled()
+                    || transitionBitmap == null || transitionBitmap.get() != bitmap) {
+                return null;
+            }
+        }
+        RectF region = new RectF(transitionDrawRegion);
+        region.offset(imageX - transitionImageX, imageY - transitionImageY);
+        return region;
     }
 
     public int getNewGuid() {
