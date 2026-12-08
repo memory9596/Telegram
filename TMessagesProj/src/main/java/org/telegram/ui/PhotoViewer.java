@@ -2861,6 +2861,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
     public static class PlaceProviderObject {
         public ImageReceiver imageReceiver;
+        public RectF transitionDrawRegion;
+        public float transitionImageX, transitionImageY;
         public int viewX;
         public int viewY;
         public int viewY2;
@@ -19444,7 +19446,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 final ViewGroup.LayoutParams layoutParams = animatingImageView.getLayoutParams();
                 RectF drawRegion = null;
                 if (object != null) {
-                    drawRegion = object.imageReceiver.getDrawRegion();
+                    drawRegion = object.transitionDrawRegion != null ? object.transitionDrawRegion : object.imageReceiver.getDrawRegion();
                     layoutParams.width = (int) drawRegion.width();
                     layoutParams.height = (int) drawRegion.height();
                     int orientation = object.imageReceiver.getOrientation();
@@ -19506,8 +19508,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 }
 
                 if (object != null) {
-                    int clipHorizontal = (int) Math.abs(drawRegion.left - object.imageReceiver.getImageX());
-                    int clipVertical = (int) Math.abs(drawRegion.top - object.imageReceiver.getImageY());
+                    float imageX = object.transitionDrawRegion != null ? object.transitionImageX : object.imageReceiver.getImageX();
+                    float imageY = object.transitionDrawRegion != null ? object.transitionImageY : object.imageReceiver.getImageY();
+                    int clipHorizontal = (int) Math.abs(drawRegion.left - imageX);
+                    int clipVertical = (int) Math.abs(drawRegion.top - imageY);
 
                     if (object.imageReceiver.isAspectFit()) {
                         clipHorizontal = 0;

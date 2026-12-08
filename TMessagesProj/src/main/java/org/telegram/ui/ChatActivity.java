@@ -1683,7 +1683,7 @@ public class ChatActivity extends BaseFragment implements
 
         @Override
         public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
-            return ChatActivity.this.getPlaceForPhoto(messageObject, fileLocation, index, needPreview, false);
+            return ChatActivity.this.getPlaceForPhoto(messageObject, fileLocation, index, needPreview, false, closing);
         }
 
         @Override
@@ -1708,7 +1708,7 @@ public class ChatActivity extends BaseFragment implements
 
         @Override
         public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
-            return ChatActivity.this.getPlaceForPhoto(messageObject, fileLocation, index, needPreview, false);
+            return ChatActivity.this.getPlaceForPhoto(messageObject, fileLocation, index, needPreview, false, closing);
         }
 
         @Override
@@ -21652,7 +21652,7 @@ public class ChatActivity extends BaseFragment implements
         PhotoViewer.getInstance().openPhotoForSelect(photos, 0, 2, false, new PhotoViewer.EmptyPhotoViewerProvider() {
             @Override
             public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
-                return ChatActivity.this.getPlaceForPhoto(object, null, index, needPreview, true);
+                return ChatActivity.this.getPlaceForPhoto(object, null, index, needPreview, true, closing);
             }
 
             @Override
@@ -21705,7 +21705,7 @@ public class ChatActivity extends BaseFragment implements
         }, this);
     }
 
-    private PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean onlyIfVisible) {
+    private PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean onlyIfVisible, boolean closing) {
         int count = chatListView.getChildCount();
 
         for (int a = 0; a < count; a++) {
@@ -21716,6 +21716,9 @@ public class ChatActivity extends BaseFragment implements
                     ChatMessageCell cell = (ChatMessageCell) view;
                     MessageObject message = cell.getMessageObject();
                     if (message != null && message.getId() == messageObject.getId()) {
+                        if (closing) {
+                            cell.preparePhotoViewerTransition();
+                        }
                         if (message.pollMediaMapping != null && index >= 0 && index < message.pollMediaMapping.size()) {
                             imageReceiver = cell.getPhotoImage(message.pollMediaMapping.get(index));
                         } else {
@@ -21750,6 +21753,13 @@ public class ChatActivity extends BaseFragment implements
             }
 
             if (imageReceiver != null) {
+                RectF transitionRegion = null;
+                if (closing && view instanceof ChatMessageCell) {
+                    transitionRegion = imageReceiver.getDrawRegionForTransition();
+                    if (transitionRegion == null) {
+                        return null;
+                    }
+                }
                 if (onlyIfVisible && view.getY() + imageReceiver.getImageY2() < chatListViewPaddingTop - AndroidUtilities.dp(4)) {
                     return null;
                 }
@@ -21761,6 +21771,9 @@ public class ChatActivity extends BaseFragment implements
                 object.parentView = chatListView;
                 object.animatingImageView = null;
                 object.imageReceiver = imageReceiver;
+                object.transitionDrawRegion = transitionRegion;
+                object.transitionImageX = imageReceiver.getImageX();
+                object.transitionImageY = imageReceiver.getImageY();
                 if (needPreview) {
                     object.thumb = imageReceiver.getBitmapSafe();
                 }

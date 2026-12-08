@@ -12556,6 +12556,14 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         forceLayout();
     }
 
+    @SuppressLint("WrongCall")
+    public void preparePhotoViewerTransition() {
+        // Match the local layout performed before drawing, without scheduling another animation frame.
+        if (currentMessageObject != null && getMeasuredWidth() > 0 && getMeasuredHeight() > 0) {
+            onLayout(false, getLeft(), getTop(), getRight(), getBottom());
+        }
+    }
+
     int lastSize;
 
     @SuppressLint("DrawAllocation")
