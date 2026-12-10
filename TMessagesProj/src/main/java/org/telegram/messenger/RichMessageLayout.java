@@ -524,6 +524,8 @@ public class RichMessageLayout {
     }
 
     public void reposition() {
+        // Only a layout update changes the geometry copied by the settled-frame snapshot.
+        detailsSnapshotDirty = true;
         final int oldHeight = height;
         height = 0;
         minWidth = 0;
@@ -730,10 +732,13 @@ public class RichMessageLayout {
         return r;
     }
 
+    private boolean detailsSnapshotDirty = true;
+
     public void snapshotForDetailsAnimation() {
         for (int i = 0; i < blocks.size(); ++i) {
             blocks.get(i).snapshot();
         }
+        detailsSnapshotDirty = false;
     }
 
     /** Opens collapsed details blocks (e.g. to show a highlighted quote inside them) */
@@ -1412,13 +1417,8 @@ public class RichMessageLayout {
 
     public void setTypingAnimator(MultiLayoutTypingAnimator animator) {
         this.typingAnimator = animator;
-        final StringBuilder sb = new StringBuilder();
-        int preCount = 0;
         for (int i = 0; i < blocks.size(); ++i) {
             blocks.get(i).typingAnimator = animator;
-            if (blocks.get(i) instanceof RichPreformattedBlock) preCount++;
-            if (i > 0) sb.append(',');
-            sb.append(blocks.get(i).getClass().getSimpleName());
         }
     }
 
@@ -1426,11 +1426,6 @@ public class RichMessageLayout {
         final ArrayList<MultiLayoutTypingAnimator.Block> out = new ArrayList<>(blocks.size());
         for (int i = 0; i < blocks.size(); ++i) {
             blocks.get(i).collectAnimatorBlocks(out);
-        }
-        final StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < out.size(); ++i) {
-            if (i > 0) sb.append(',');
-            sb.append(out.get(i).getClass().getSimpleName());
         }
         return out;
     }
@@ -1669,7 +1664,7 @@ public class RichMessageLayout {
             canvas.restore();
         }
 
-        if (prog >= 1f) snapshotForDetailsAnimation();
+        if (prog >= 1f && detailsSnapshotDirty) snapshotForDetailsAnimation();
     }
 
     private void computeDetailsClips(float prog) {
