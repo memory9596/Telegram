@@ -605,6 +605,24 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 && visibleImageHeight / photoImage.getImageHeight() < 0.25f);
     }
 
+    public void checkPartialTextBlocks(int parentHeight) {
+        if (!hasPartialTextBlocks || parentHeight <= 0) {
+            return;
+        }
+        final float cellHeight = getMeasuredHeight();
+        if (cellHeight <= 0) {
+            return;
+        }
+        final float cellY = getY();
+        final float triggerMargin = dp(80);
+        final float needTop = Math.max(0f, -cellY - triggerMargin);
+        final float needBottom = Math.min(cellHeight, parentHeight - cellY + triggerMargin);
+        if (needTop < partialTextRecordedTop || needBottom > partialTextRecordedBottom) {
+            invalidate();
+            invalidateOutbounds();
+        }
+    }
+
     public void setParentBounds(float chatListViewPaddingTop, int blurredViewBottomOffset) {
         parentBoundsTop = chatListViewPaddingTop;
         parentBoundsBottom = blurredViewBottomOffset;
@@ -1181,6 +1199,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     private int lastVisibleRichBlock = -1;
     private boolean needNewVisiblePart;
     private boolean fullyDraw;
+    private boolean hasPartialTextBlocks;
+    private float partialTextRecordedTop;
+    private float partialTextRecordedBottom;
 
     public int parentWidth;
     public int parentHeight;
@@ -5783,7 +5804,13 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         }
         int cache = currentMessageObject.wasJustSent ? AnimatedEmojiDrawable.getCacheTypeForEnterView() : AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES;
         if (captionLayout != null && captionLayout.textLayoutBlocks != null) {
-            animatedEmojiStack = AnimatedEmojiSpan.update(cache, this, false, animatedEmojiStack, captionLayout.textLayoutBlocks);
+            if (currentPosition == null || (currentPosition.flags & MessageObject.POSITION_FLAG_LEFT) != 0) {
+                boolean invalidateCaptionInParent = delegate != null && !delegate.canDrawOutboundsContent();
+                animatedEmojiStack = AnimatedEmojiSpan.update(cache, this, invalidateCaptionInParent, animatedEmojiStack, captionLayout.textLayoutBlocks);
+            } else {
+                AnimatedEmojiSpan.release(this, animatedEmojiStack);
+                animatedEmojiStack = null;
+            }
         } else {
             animatedEmojiStack = AnimatedEmojiSpan.update(cache, this, delegate == null || !delegate.canDrawOutboundsContent(), animatedEmojiStack, currentMessageObject.textLayoutBlocks);
         }
@@ -5973,6 +6000,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             replyTaskCheckbox.onDetachedFromWindow();
         }
         attachedToWindow = false;
+        hasPartialTextBlocks = false;
         if (groupMedia != null) {
             groupMedia.onDetachedFromWindow();
         }
@@ -6729,6 +6757,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             captionFullWidth = 0;
             prevCaptionLayout = captionLayout;
             captionLayout = null;
+            hasPartialTextBlocks = false;
             captionWidth = 0;
             captionHeight = 0;
             captionOffsetX = 0;
@@ -13230,10 +13259,18 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 }
                 final boolean pinchToZoomDrawing = delegate != null && delegate.getPinchToZoomHelper() != null && delegate.getPinchToZoomHelper().isInOverlayModeFor(this);
                 if (!pinchToZoomDrawing || fitPhotoImage) {
-                    float top = getY() + getPaddingTop() + photoImage.getImageY();
-                    float bottom = top + photoImage.getImageHeight();
                     photoImageOutOfBounds = false;
-                    if (!photoImageOutOfBounds) {
+                    boolean skipPhotoDraw = !isRoundVideo && contactBounce == null
+                            && photoImage.getImageWidth() > 0 && photoImage.getImageHeight() > 0
+                            && canvas.quickReject(
+                                    photoImage.getImageX() - 2f,
+                                    photoImage.getImageY() - 2f,
+                                    photoImage.getImageX() + photoImage.getImageWidth() + 2f,
+                                    photoImage.getImageY() + photoImage.getImageHeight() + 2f);
+                    if (skipPhotoDraw) {
+                        imageDrawn = true;
+                    }
+                    if (!skipPhotoDraw) {
                         photoImage.setSkipUpdateFrame(skipFrameUpdate);
                         if (flipImage) {
                             canvas.save();
@@ -13499,7 +13536,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         }
         updateReactionLayoutPosition();
         if (shouldDrawCaptionLayout() && !currentMessageObject.preview) {
-            drawCaptionLayout(canvas, false, 1f);
+            boolean willDrawCaptionEmojisInOutbounds = !enterTransitionInProgress
+                    && (delegate == null || delegate.canDrawOutboundsContent() || transitionParams.messageEntering
+                    || getAlpha() != 1f || hasOutboundsContent());
+            drawCaptionLayout(canvas, false, 1f, !willDrawCaptionEmojisInOutbounds);
             // drawCommentLayout(canvas, 1f); // not needed because it is already called by drawCaptionLayout
             drawReactionsLayout(canvas, 1f, null);
         }
@@ -14370,6 +14410,32 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     canvas.restore();
                 }
             }
+            final boolean useWindowedTextCache = origin
+                    && !fullyDraw
+                    && !drawingToBitmap
+                    && !enterTransitionInProgress
+                    && alpha == 1.0f
+                    && transitionYOffsetForDrawables == 0
+                    && transitionParams.animateChangeProgress == 1.0f
+                    && (currentMessageObject == null || !currentMessageObject.preview)
+                    && getParent() instanceof androidx.recyclerview.widget.RecyclerView;
+            float recordCellTop = 0f;
+            float recordCellBottom = 0f;
+            int topExtraPadding = 0;
+            if (useWindowedTextCache) {
+                final View parentView = (View) getParent();
+                final int parentH = parentView.getHeight();
+                final float cellH = getMeasuredHeight();
+                if (parentH > 0 && cellH > 0) {
+                    final float cellY = getY();
+                    final float recordMargin = dp(160);
+                    recordCellTop = Math.max(0f, -cellY - recordMargin);
+                    recordCellBottom = Math.min(cellH, parentH - cellY + recordMargin);
+                    topExtraPadding = getStarsPriceTopPadding() + suggestionOfferTopPadding + getTopicSeparatorTopPadding();
+                }
+            }
+            final boolean hasRecordWindow = useWindowedTextCache && recordCellBottom > recordCellTop;
+
             for (int a = firstVisibleBlockNum; a <= lastVisibleBlockNum; a++) {
                 if (a >= textLayoutBlocks.size()) {
                     break;
@@ -14545,7 +14611,25 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     }
 
                     if (needDrawTextDefault) {
-                        SpoilerEffect.renderWithRipple(this, invalidateSpoilersParent, blockSpoilersColor, 0, block.spoilersPatchedTextLayout, 0, block.textLayout, block.spoilers, canvas, currentPosition != null);
+                        int cachedResult = MessageObject.TextLayoutBlock.DRAW_CACHED_FALLBACK;
+                        if (alpha == 1.0f && Emoji.emojiDrawingYOffset == 0 && block.spoilers.isEmpty()) {
+                            if (hasRecordWindow) {
+                                final float blockOriginY = topExtraPadding + textY + block.textYOffset(textLayoutBlocks, transitionParams) + transitionYOffsetForDrawables + block.padTop;
+                                final int visTop = (int) Math.floor(recordCellTop - blockOriginY);
+                                final int visBottom = (int) Math.ceil(recordCellBottom - blockOriginY);
+                                cachedResult = block.drawCached(canvas, visTop, visBottom);
+                                if (cachedResult == MessageObject.TextLayoutBlock.DRAW_CACHED_PARTIAL) {
+                                    hasPartialTextBlocks = true;
+                                    partialTextRecordedTop = recordCellTop;
+                                    partialTextRecordedBottom = recordCellBottom;
+                                }
+                            } else {
+                                cachedResult = block.drawCached(canvas, Integer.MIN_VALUE, Integer.MAX_VALUE);
+                            }
+                        }
+                        if (cachedResult == MessageObject.TextLayoutBlock.DRAW_CACHED_FALLBACK) {
+                            SpoilerEffect.renderWithRipple(this, invalidateSpoilersParent, blockSpoilersColor, 0, block.spoilersPatchedTextLayout, 0, block.textLayout, block.spoilers, canvas, currentPosition != null);
+                        }
                     }
                     Emoji.emojiDrawingYOffset = 0;
                 } catch (Exception e) {
@@ -17857,6 +17941,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         if (currentMessageObject == null) {
             return;
         }
+        hasPartialTextBlocks = false;
         if (!wasLayout) {
             onLayout(false, getLeft(), getTop(), getRight(), getBottom());
         }
@@ -21006,6 +21091,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     }
 
     public void drawCaptionLayout(Canvas canvas, boolean selectionOnly, float alpha) {
+        drawCaptionLayout(canvas, selectionOnly, alpha, true);
+    }
+
+    private void drawCaptionLayout(Canvas canvas, boolean selectionOnly, float alpha, boolean drawAnimatedEmojis) {
         if (animatedEmojiStack != null && (captionLayout != null || transitionParams.animateOutCaptionLayout != null)) {
             animatedEmojiStack.clearPositions();
         }
@@ -21016,7 +21105,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             drawCaptionLayout(canvas, captionLayout, true, selectionOnly, alpha);
         }
 
-        if (!selectionOnly) {
+        if (!selectionOnly && drawAnimatedEmojis) {
             drawAnimatedEmojiCaption(canvas, alpha);
         }
 

@@ -41,8 +41,11 @@ import org.telegram.ui.Components.spoilers.SpoilerEffect;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 public class AnimatedEmojiSpan extends ReplacementSpan {
     private static boolean lockPositionChanging;
@@ -311,6 +314,22 @@ public class AnimatedEmojiSpan extends ReplacementSpan {
         fm.bottom = Math.max(fm.bottom, fm.descent);
     }
 
+    public boolean isPositionAnimating() {
+        return animateChanges || moveAnimator != null || scaleAnimator != null;
+    }
+
+    public boolean isRecordPositions() {
+        return recordPositions;
+    }
+
+    public boolean isSpanDrawn() {
+        return spanDrawn;
+    }
+
+    public void setSpanDrawn(boolean drawn) {
+        spanDrawn = drawn;
+    }
+
     private boolean isAnimating() {
         return moveAnimator != null || scaleAnimator != null;
     }
@@ -471,13 +490,29 @@ public class AnimatedEmojiSpan extends ReplacementSpan {
             if ((boundTop != 0 || boundBottom != 0) && outOfBounds(boundTop, boundBottom)) {
                 skipDraw = true;
                 return;
-            } else {
-                skipDraw = false;
             }
+            float scale = span.getExtraScale();
+            float rejectL = drawableBounds.left;
+            float rejectT = drawableBounds.top;
+            float rejectR = drawableBounds.right;
+            float rejectB = drawableBounds.bottom;
+            if (scale != 1f) {
+                float cx = drawableBounds.centerX();
+                float cy = drawableBounds.centerY();
+                float hw = drawableBounds.width() * 0.5f * scale;
+                float hh = drawableBounds.height() * 0.5f * scale;
+                rejectL = cx - hw;
+                rejectT = cy - hh;
+                rejectR = cx + hw;
+                rejectB = cy + hh;
+            }
+            if (canvas.quickReject(rejectL, rejectT, rejectR, rejectB)) {
+                return;
+            }
+            skipDraw = false;
 
             if (drawable == null) {
                 if (thumbDrawable != null) {
-                    float scale = span.getExtraScale();
                     thumbDrawable.setAlpha((int) (0xFF * alpha * this.alpha));
                     thumbDrawable.setBounds(drawableBounds);
                     if (scale != 1f || span.invert) {
@@ -494,7 +529,6 @@ public class AnimatedEmojiSpan extends ReplacementSpan {
             if (drawable.getImageReceiver() != null) {
                 drawable.setColorFilter(colorFilter == null ? Theme.chat_animatedEmojiTextColorFilter : colorFilter);
                 drawable.setTime(time);
-                float scale = span.getExtraScale();
                 if (scale != 1f || span.invert) {
                     canvas.save();
                     canvas.scale(scale * (span.invert ? -1 : 1), scale, drawableBounds.centerX(), drawableBounds.centerY());
@@ -509,16 +543,22 @@ public class AnimatedEmojiSpan extends ReplacementSpan {
             }
         }
 
-        public void invalidate() {
+        @Nullable
+        View getInvalidateTarget() {
             final View view = this.view.get();
             if (view == null) {
-                return;
+                return null;
             }
+            if (invalidateInParent && view.getAlpha() == 1f && view.getParent() instanceof View) {
+                return (View) view.getParent();
+            }
+            return view;
+        }
 
-            if (invalidateInParent && view.getParent() != null) {
-                ((View) view.getParent()).invalidate();
-            } else {
-                view.invalidate();
+        public void invalidate() {
+            final View target = getInvalidateTarget();
+            if (target != null) {
+                target.invalidate();
             }
         }
     }
@@ -565,10 +605,31 @@ public class AnimatedEmojiSpan extends ReplacementSpan {
         for (int l = 0; l < layouts.length; ++l) {
             Layout textLayout = layouts[l];
             AnimatedEmojiSpan[] spans = null;
+            SpansChunk existingChunk = prev != null && textLayout != null ? prev.groupedByLayout.get(textLayout) : null;
             if (textLayout != null && textLayout.getText() instanceof Spanned) {
 
                 Spanned spanned = (Spanned) textLayout.getText();
                 spans = spanned.getSpans(0, spanned.length(), AnimatedEmojiSpan.class);
+
+                boolean hasSpoiler = false;
+                if (spans != null && spans.length > 0) {
+                    TextStyleSpan[] styleSpans = spanned.getSpans(0, spanned.length(), TextStyleSpan.class);
+                    for (int s = 0; styleSpans != null && s < styleSpans.length; ++s) {
+                        if (styleSpans[s] != null && styleSpans[s].isSpoiler()) {
+                            hasSpoiler = true;
+                            break;
+                        }
+                    }
+                }
+
+                IdentityHashMap<AnimatedEmojiSpan, AnimatedEmojiHolder> existingBySpan = null;
+                if (existingChunk != null && existingChunk.holders.size() > 8 && spans != null && spans.length > 8) {
+                    existingBySpan = new IdentityHashMap<>(existingChunk.holders.size());
+                    for (int j = 0, size = existingChunk.holders.size(); j < size; ++j) {
+                        AnimatedEmojiHolder existing = existingChunk.holders.get(j);
+                        existingBySpan.put(existing.span, existing);
+                    }
+                }
 
                 for (int i = 0; spans != null && i < spans.length; ++i) {
                     AnimatedEmojiSpan span = spans[i];
@@ -584,13 +645,22 @@ public class AnimatedEmojiSpan extends ReplacementSpan {
                     if (prev == null) {
                         prev = new EmojiGroupedSpans();
                     }
-                    for (int j = 0; j < prev.holders.size(); ++j) {
-                        if (prev.holders.get(j).span == span &&
-                            prev.holders.get(j).layout == textLayout) {
-                            holder = prev.holders.get(j);
-                            break;
+                    if (existingBySpan != null) {
+                        holder = existingBySpan.get(span);
+                    } else if (existingChunk != null) {
+                        ArrayList<AnimatedEmojiHolder> chunkHolders = existingChunk.holders;
+                        if (i < chunkHolders.size() && chunkHolders.get(i).span == span) {
+                            holder = chunkHolders.get(i);
+                        } else {
+                            for (int j = 0, size = chunkHolders.size(); j < size; ++j) {
+                                if (chunkHolders.get(j).span == span) {
+                                    holder = chunkHolders.get(j);
+                                    break;
+                                }
+                            }
                         }
                     }
+                    boolean insideSpoiler = hasSpoiler && isInsideSpoiler(textLayout, spanned.getSpanStart(span), spanned.getSpanEnd(span));
                     if (holder == null) {
                         holder = new AnimatedEmojiHolder(view, invalidateParent);
                         holder.layout = textLayout;
@@ -609,39 +679,52 @@ public class AnimatedEmojiSpan extends ReplacementSpan {
                                 holder.thumbDrawable = Emoji.getEmojiDrawable(span.emoji);
                             }
                         }
-                        holder.insideSpoiler = isInsideSpoiler(textLayout, spanned.getSpanStart(span), spanned.getSpanEnd(span));
+                        holder.insideSpoiler = insideSpoiler;
                         holder.drawableBounds = new Rect();
                         holder.span = span;
                         prev.add(textLayout, holder);
                     } else {
-                        holder.insideSpoiler = isInsideSpoiler(textLayout, spanned.getSpanStart(span), spanned.getSpanEnd(span));
+                        holder.insideSpoiler = insideSpoiler;
                     }
                 }
             }
 
-            if (prev != null) {
-                for (int i = 0; i < prev.holders.size(); ++i) {
-                    AnimatedEmojiHolder holder = prev.holders.get(i);
-                    if (holder.layout == textLayout) {
-                        AnimatedEmojiSpan span = prev.holders.get(i).span;
-                        boolean found = false;
+            if (prev != null && existingChunk != null) {
+                Set<AnimatedEmojiSpan> spanSet = null;
+                if (spans != null && spans.length > 8 && existingChunk.holders.size() > 8) {
+                    spanSet = Collections.newSetFromMap(new IdentityHashMap<>(spans.length));
+                    for (int j = 0; j < spans.length; ++j) {
+                        if (spans[j] != null) {
+                            spanSet.add(spans[j]);
+                        }
+                    }
+                }
+                for (int i = existingChunk.holders.size() - 1; i >= 0; --i) {
+                    AnimatedEmojiHolder holder = existingChunk.holders.get(i);
+                    AnimatedEmojiSpan span = holder.span;
+                    boolean found;
+                    if (spanSet != null) {
+                        found = spanSet.contains(span);
+                    } else if (spans != null && i < spans.length && spans[i] == span) {
+                        found = true;
+                    } else {
+                        found = false;
                         for (int j = 0; spans != null && j < spans.length; ++j) {
                             if (spans[j] == span) {
                                 found = true;
                                 break;
                             }
                         }
-                        if (!found) {
-                            prev.remove(i);
-                            i--;
-                        }
+                    }
+                    if (!found) {
+                        prev.remove(textLayout, holder);
                     }
                 }
             }
         }
 
         if (prev != null) {
-            for (int i = 0; i < prev.holders.size(); ++i) {
+            for (int i = prev.holders.size() - 1; i >= 0; --i) {
                 Layout layout = prev.holders.get(i).layout;
                 boolean found = false;
                 for (int l = 0; l < layouts.length; ++l) {
@@ -652,7 +735,6 @@ public class AnimatedEmojiSpan extends ReplacementSpan {
                 }
                 if (!found) {
                     prev.remove(i);
-                    i--;
                 }
             }
         }
@@ -852,10 +934,19 @@ public class AnimatedEmojiSpan extends ReplacementSpan {
         }
 
         public void release() {
-            for (int i = 0; i < holders.size(); i++) {
-                remove(i);
-                i--;
+            for (int i = 0, size = holders.size(); i < size; i++) {
+                AnimatedEmojiHolder holder = holders.get(i);
+                holder.spansChunk = null;
+                if (holder.drawable != null) {
+                    holder.drawable.removeView(holder);
+                }
             }
+            holders.clear();
+            for (int i = 0, size = backgroundDrawingArray.size(); i < size; i++) {
+                backgroundDrawingArray.get(i).release();
+            }
+            backgroundDrawingArray.clear();
+            groupedByLayout.clear();
         }
 
         public void clearPositions() {
@@ -1001,7 +1092,7 @@ public class AnimatedEmojiSpan extends ReplacementSpan {
                     continue;
                 }
                 AnimatedEmojiDrawable drawable = holder.drawable;
-                if (drawable != null) {
+                if (drawable != null && backgroundThreadDrawable != null) {
                     drawable.setColorFilter(colorFilter);
                 }
                 if (!holder.span.spanDrawn) {

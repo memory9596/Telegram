@@ -1050,10 +1050,19 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
         return width;
     }
 
+    private int lastBoundsWidth = -1;
+    private int lastBoundsHeight = -1;
+
     @Override
     protected void onBoundsChange(Rect bounds) {
         super.onBoundsChange(bounds);
-        applyTransformation = true;
+        final int w = bounds.width();
+        final int h = bounds.height();
+        if (w != lastBoundsWidth || h != lastBoundsHeight) {
+            lastBoundsWidth = w;
+            lastBoundsHeight = h;
+            applyTransformation = true;
+        }
     }
 
     @UiThread

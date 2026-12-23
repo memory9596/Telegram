@@ -24,7 +24,9 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
+import android.graphics.RecordingCanvas;
 import android.graphics.RectF;
+import android.graphics.RenderNode;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -1051,6 +1053,276 @@ public class MessageObject {
         public int copySelectorColor;
         public Drawable copySelector;
         public Paint copySeparator;
+
+        public static final int DRAW_CACHED_FALLBACK = 0;
+        public static final int DRAW_CACHED_COMPLETE = 1;
+        public static final int DRAW_CACHED_PARTIAL = 2;
+        private static final int DRAW_CACHE_BAND_LINES = 24;
+
+        private Object cachedRenderNode;
+        private Object[] cachedBandRenderNodes;
+        private boolean[] cachedBandValid;
+        private StaticLayout cachedForLayout;
+        private int cachedColor;
+        private int cachedLinkColor;
+        private int cachedBgColor;
+        private float cachedTextSize;
+        private Typeface cachedTypeface;
+        private long cachedThemeGeneration;
+        private int cachedWidth;
+        private int cachedHeight;
+        private int cachedEmojiLoadState; // 0 = unchecked, 1 = waiting, 2 = ready
+        private boolean cachedAnimatedEmojiSpansChecked;
+        private AnimatedEmojiSpan[] cachedAnimatedEmojiSpans;
+        private boolean[] cachedAnimatedEmojiSpanDrawn;
+        private int[] cachedAnimatedEmojiSpanBand;
+
+        public boolean drawCached(Canvas canvas) {
+            return drawCached(canvas, Integer.MIN_VALUE, Integer.MAX_VALUE) != DRAW_CACHED_FALLBACK;
+        }
+
+        public int drawCached(Canvas canvas, int visTop, int visBottom) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !canvas.isHardwareAccelerated()
+                    || textLayout == null || textLayout.getLineCount() < 1 || !spoilers.isEmpty()) {
+                return DRAW_CACHED_FALLBACK;
+            }
+            final TextPaint paint = textLayout.getPaint();
+            if (paint == null) {
+                return DRAW_CACHED_FALLBACK;
+            }
+            if (cachedForLayout != textLayout) {
+                cachedEmojiLoadState = 0;
+                cachedAnimatedEmojiSpansChecked = false;
+                cachedAnimatedEmojiSpans = null;
+                cachedAnimatedEmojiSpanDrawn = null;
+                cachedAnimatedEmojiSpanBand = null;
+                cachedBandRenderNodes = null;
+                cachedBandValid = null;
+            }
+            if (cachedEmojiLoadState != 2) {
+                final CharSequence text = textLayout.getText();
+                if (text instanceof Spanned) {
+                    Emoji.EmojiSpan[] emojiSpans = ((Spanned) text).getSpans(0, text.length(), Emoji.EmojiSpan.class);
+                    boolean allLoaded = true;
+                    if (emojiSpans != null) {
+                        for (int i = 0; i < emojiSpans.length; ++i) {
+                            Drawable drawable = emojiSpans[i].getDrawable();
+                            if (drawable instanceof Emoji.EmojiDrawable && !((Emoji.EmojiDrawable) drawable).isLoaded()) {
+                                allLoaded = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!allLoaded) {
+                        cachedEmojiLoadState = 1;
+                        return DRAW_CACHED_FALLBACK;
+                    }
+                }
+                cachedEmojiLoadState = 2;
+            }
+            if (!cachedAnimatedEmojiSpansChecked) {
+                cachedAnimatedEmojiSpansChecked = true;
+                final CharSequence text = textLayout.getText();
+                if (text instanceof Spanned) {
+                    AnimatedEmojiSpan[] spans = ((Spanned) text).getSpans(0, text.length(), AnimatedEmojiSpan.class);
+                    cachedAnimatedEmojiSpans = spans != null && spans.length > 0 ? spans : null;
+                }
+            }
+            if (cachedAnimatedEmojiSpans != null) {
+                for (int i = 0; i < cachedAnimatedEmojiSpans.length; ++i) {
+                    AnimatedEmojiSpan span = cachedAnimatedEmojiSpans[i];
+                    if (span != null && (!span.isRecordPositions() || span.isPositionAnimating())) {
+                        return DRAW_CACHED_FALLBACK;
+                    }
+                }
+            }
+            final int w = textLayout.getWidth();
+            final int h = textLayout.getHeight();
+            if (w <= 0 || h <= 0) {
+                return DRAW_CACHED_FALLBACK;
+            }
+            final int color = paint.getColor();
+            final int linkColor = paint.linkColor;
+            final int bgColor = paint.bgColor;
+            final float textSize = paint.getTextSize();
+            final Typeface typeface = paint.getTypeface();
+            final long themeGeneration = Theme.getThemeGenerationId();
+            final boolean styleChanged = cachedForLayout != textLayout
+                    || cachedColor != color
+                    || cachedLinkColor != linkColor
+                    || cachedBgColor != bgColor
+                    || cachedTextSize != textSize
+                    || cachedTypeface != typeface
+                    || cachedThemeGeneration != themeGeneration
+                    || cachedWidth != w
+                    || cachedHeight != h;
+            final int lineCount = textLayout.getLineCount();
+            final boolean windowed = visTop > Integer.MIN_VALUE / 2 || visBottom < Integer.MAX_VALUE / 2;
+
+            if (lineCount <= DRAW_CACHE_BAND_LINES) {
+                cachedBandRenderNodes = null;
+                cachedBandValid = null;
+                RenderNode node = (RenderNode) cachedRenderNode;
+                final boolean needRecord = styleChanged || node == null || !node.hasDisplayList();
+                if (needRecord) {
+                    if (windowed && (visBottom <= 0 || visTop >= h)) {
+                        return DRAW_CACHED_PARTIAL;
+                    }
+                    if (node == null) {
+                        node = new RenderNode("TextLayoutBlock");
+                        node.setClipToBounds(false);
+                        cachedRenderNode = node;
+                    }
+                    if (cachedAnimatedEmojiSpans != null) {
+                        if (cachedAnimatedEmojiSpanDrawn == null || cachedAnimatedEmojiSpanDrawn.length != cachedAnimatedEmojiSpans.length) {
+                            cachedAnimatedEmojiSpanDrawn = new boolean[cachedAnimatedEmojiSpans.length];
+                        }
+                        for (int i = 0; i < cachedAnimatedEmojiSpans.length; ++i) {
+                            AnimatedEmojiSpan span = cachedAnimatedEmojiSpans[i];
+                            if (span != null) {
+                                span.setSpanDrawn(false);
+                            }
+                        }
+                    }
+                    node.setPosition(0, 0, w, h);
+                    final RecordingCanvas rc = node.beginRecording(w, h);
+                    try {
+                        textLayout.draw(rc);
+                    } finally {
+                        node.endRecording();
+                    }
+                    if (cachedAnimatedEmojiSpans != null) {
+                        for (int i = 0; i < cachedAnimatedEmojiSpans.length; ++i) {
+                            AnimatedEmojiSpan span = cachedAnimatedEmojiSpans[i];
+                            cachedAnimatedEmojiSpanDrawn[i] = span != null && span.isSpanDrawn();
+                        }
+                    }
+                    cachedForLayout = textLayout;
+                    cachedColor = color;
+                    cachedLinkColor = linkColor;
+                    cachedBgColor = bgColor;
+                    cachedTextSize = textSize;
+                    cachedTypeface = typeface;
+                    cachedThemeGeneration = themeGeneration;
+                    cachedWidth = w;
+                    cachedHeight = h;
+                } else if (cachedAnimatedEmojiSpans != null && cachedAnimatedEmojiSpanDrawn != null) {
+                    for (int i = 0; i < cachedAnimatedEmojiSpans.length; ++i) {
+                        if (cachedAnimatedEmojiSpanDrawn[i]) {
+                            AnimatedEmojiSpan span = cachedAnimatedEmojiSpans[i];
+                            if (span != null) {
+                                span.setSpanDrawn(true);
+                            }
+                        }
+                    }
+                }
+                canvas.drawRenderNode(node);
+                return DRAW_CACHED_COMPLETE;
+            }
+
+            cachedRenderNode = null;
+            final int bandCount = (lineCount + DRAW_CACHE_BAND_LINES - 1) / DRAW_CACHE_BAND_LINES;
+            if (cachedBandRenderNodes == null || cachedBandRenderNodes.length != bandCount) {
+                cachedBandRenderNodes = new Object[bandCount];
+                cachedBandValid = new boolean[bandCount];
+            }
+            if (styleChanged) {
+                for (int i = 0; i < bandCount; ++i) {
+                    cachedBandValid[i] = false;
+                }
+                cachedForLayout = textLayout;
+                cachedColor = color;
+                cachedLinkColor = linkColor;
+                cachedBgColor = bgColor;
+                cachedTextSize = textSize;
+                cachedTypeface = typeface;
+                cachedThemeGeneration = themeGeneration;
+                cachedWidth = w;
+                cachedHeight = h;
+            }
+            if (cachedAnimatedEmojiSpans != null) {
+                if (cachedAnimatedEmojiSpanBand == null || cachedAnimatedEmojiSpanBand.length != cachedAnimatedEmojiSpans.length) {
+                    cachedAnimatedEmojiSpanBand = new int[cachedAnimatedEmojiSpans.length];
+                    final CharSequence text = textLayout.getText();
+                    final Spanned spanned = text instanceof Spanned ? (Spanned) text : null;
+                    for (int i = 0; i < cachedAnimatedEmojiSpans.length; ++i) {
+                        AnimatedEmojiSpan span = cachedAnimatedEmojiSpans[i];
+                        int start = span != null && spanned != null ? spanned.getSpanStart(span) : -1;
+                        if (start >= 0) {
+                            int line = textLayout.getLineForOffset(start);
+                            cachedAnimatedEmojiSpanBand[i] = Math.min(bandCount - 1, Math.max(0, line / DRAW_CACHE_BAND_LINES));
+                        } else {
+                            cachedAnimatedEmojiSpanBand[i] = -1;
+                        }
+                    }
+                }
+                if (cachedAnimatedEmojiSpanDrawn == null || cachedAnimatedEmojiSpanDrawn.length != cachedAnimatedEmojiSpans.length) {
+                    cachedAnimatedEmojiSpanDrawn = new boolean[cachedAnimatedEmojiSpans.length];
+                }
+            }
+
+            final int pad = AndroidUtilities.dp(16);
+            boolean skippedAny = false;
+            for (int b = 0; b < bandCount; ++b) {
+                RenderNode bandNode = (RenderNode) cachedBandRenderNodes[b];
+                final boolean needBandRecord = !cachedBandValid[b] || bandNode == null || !bandNode.hasDisplayList();
+                if (needBandRecord) {
+                    final int firstLine = b * DRAW_CACHE_BAND_LINES;
+                    final int lastLine = Math.min(lineCount - 1, firstLine + DRAW_CACHE_BAND_LINES - 1);
+                    final int bandTop = b == 0 ? 0 : textLayout.getLineTop(firstLine);
+                    final int bandBottom = b == bandCount - 1 ? h : textLayout.getLineBottom(lastLine);
+                    if (windowed && (visBottom <= bandTop || visTop >= bandBottom)) {
+                        skippedAny = true;
+                        continue;
+                    }
+                    if (bandNode == null) {
+                        bandNode = new RenderNode("TextLayoutBlockBand");
+                        bandNode.setClipToBounds(false);
+                        cachedBandRenderNodes[b] = bandNode;
+                    }
+                    if (cachedAnimatedEmojiSpans != null) {
+                        for (int i = 0; i < cachedAnimatedEmojiSpans.length; ++i) {
+                            if (cachedAnimatedEmojiSpanBand[i] == b) {
+                                AnimatedEmojiSpan span = cachedAnimatedEmojiSpans[i];
+                                if (span != null) {
+                                    span.setSpanDrawn(false);
+                                }
+                            }
+                        }
+                    }
+                    bandNode.setPosition(0, 0, w, h);
+                    final RecordingCanvas rc = bandNode.beginRecording(w, h);
+                    try {
+                        final int clipTop = b == 0 ? -pad : bandTop;
+                        final int clipBottom = b == bandCount - 1 ? h + pad : bandBottom;
+                        rc.clipRect(-pad, clipTop, w + pad, clipBottom);
+                        textLayout.draw(rc);
+                    } finally {
+                        bandNode.endRecording();
+                    }
+                    if (cachedAnimatedEmojiSpans != null) {
+                        for (int i = 0; i < cachedAnimatedEmojiSpans.length; ++i) {
+                            if (cachedAnimatedEmojiSpanBand[i] == b) {
+                                AnimatedEmojiSpan span = cachedAnimatedEmojiSpans[i];
+                                cachedAnimatedEmojiSpanDrawn[i] = span != null && span.isSpanDrawn();
+                            }
+                        }
+                    }
+                    cachedBandValid[b] = true;
+                } else if (cachedAnimatedEmojiSpans != null && cachedAnimatedEmojiSpanDrawn != null) {
+                    for (int i = 0; i < cachedAnimatedEmojiSpans.length; ++i) {
+                        if (cachedAnimatedEmojiSpanBand[i] == b && cachedAnimatedEmojiSpanDrawn[i]) {
+                            AnimatedEmojiSpan span = cachedAnimatedEmojiSpans[i];
+                            if (span != null) {
+                                span.setSpanDrawn(true);
+                            }
+                        }
+                    }
+                }
+                canvas.drawRenderNode(bandNode);
+            }
+            return skippedAny ? DRAW_CACHED_PARTIAL : DRAW_CACHED_COMPLETE;
+        }
 
         public int heightCollapsed() {
             return quoteCollapse ? collapsedHeight : height;

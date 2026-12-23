@@ -11,6 +11,7 @@ import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Log;
 import android.util.LongSparseArray;
@@ -445,6 +446,9 @@ public class AnimatedEmojiDrawable extends Drawable {
     }
 
     private boolean attached;
+    private boolean imageReceiverAttached;
+    private boolean inPendingDetachQueue;
+    private long pendingDetachAtMs;
     private ArrayList<View> views;
     private ArrayList<AnimatedEmojiSpan.InvalidateHolder> holders;
 
@@ -596,6 +600,11 @@ public class AnimatedEmojiDrawable extends Drawable {
         createImageReceiver();
         if (colorFilterToSet != null && canOverrideColor()) {
             imageReceiver.setColorFilter(colorFilterToSet);
+            appliedColorFilter = colorFilterToSet;
+            colorFilterApplied = true;
+        } else {
+            appliedColorFilter = null;
+            colorFilterApplied = false;
         }
         if (cacheType != 0) {
             int cacheType = this.cacheType;
@@ -772,23 +781,69 @@ public class AnimatedEmojiDrawable extends Drawable {
         }
     }
 
+    private static final ArrayList<View> tmpInvalidatedViews = new ArrayList<>();
+
     void invalidate() {
-        if (views != null) {
-            for (int i = 0; i < views.size(); ++i) {
-                View view = views.get(i);
-                if (view != null) {
-                    view.invalidate();
+        final int viewCount = views != null ? views.size() : 0;
+        final int holderCount = holders != null ? holders.size() : 0;
+        if (viewCount + holderCount <= 1 || Looper.myLooper() != Looper.getMainLooper()) {
+            if (views != null) {
+                for (int i = 0; i < views.size(); ++i) {
+                    View view = views.get(i);
+                    if (view != null) {
+                        view.invalidate();
+                    }
                 }
             }
-        }
-        if (holders != null) {
-            for (int i = 0; i < holders.size(); ++i) {
-                AnimatedEmojiSpan.InvalidateHolder holder = holders.get(i);
-                if (holder != null) {
-                    holder.invalidate();
+            if (holders != null) {
+                for (int i = 0; i < holders.size(); ++i) {
+                    AnimatedEmojiSpan.InvalidateHolder holder = holders.get(i);
+                    if (holder != null) {
+                        holder.invalidate();
+                    }
                 }
             }
+            return;
         }
+        final int startSize = tmpInvalidatedViews.size();
+        try {
+            if (views != null) {
+                for (int i = 0; i < views.size(); ++i) {
+                    View view = views.get(i);
+                    if (view != null && !containsViewSince(tmpInvalidatedViews, startSize, view)) {
+                        tmpInvalidatedViews.add(view);
+                        view.invalidate();
+                    }
+                }
+            }
+            if (holders != null) {
+                for (int i = 0; i < holders.size(); ++i) {
+                    AnimatedEmojiSpan.InvalidateHolder holder = holders.get(i);
+                    if (holder instanceof AnimatedEmojiSpan.AnimatedEmojiHolder) {
+                        View target = ((AnimatedEmojiSpan.AnimatedEmojiHolder) holder).getInvalidateTarget();
+                        if (target != null && !containsViewSince(tmpInvalidatedViews, startSize, target)) {
+                            tmpInvalidatedViews.add(target);
+                            target.invalidate();
+                        }
+                    } else if (holder != null) {
+                        holder.invalidate();
+                    }
+                }
+            }
+        } finally {
+            while (tmpInvalidatedViews.size() > startSize) {
+                tmpInvalidatedViews.remove(tmpInvalidatedViews.size() - 1);
+            }
+        }
+    }
+
+    private static boolean containsViewSince(ArrayList<View> list, int start, View target) {
+        for (int i = start, size = list.size(); i < size; ++i) {
+            if (list.get(i) == target) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -910,6 +965,75 @@ public class AnimatedEmojiDrawable extends Drawable {
     public static int attachedCount = 0;
     public static ArrayList<AnimatedEmojiDrawable> attachedDrawable;
 
+    private static final long DETACH_GRACE_MS = 1500;
+    private static final int MAX_DETACH_PER_BATCH = 16;
+    private static final ArrayList<AnimatedEmojiDrawable> pendingDetachDrawables = new ArrayList<>();
+    private static boolean pendingDetachScheduled;
+    private static long pendingDetachFlushTargetMs;
+
+    private static final Runnable flushPendingDetach = () -> {
+        pendingDetachScheduled = false;
+        pendingDetachFlushTargetMs = 0;
+        final long now = SystemClock.uptimeMillis();
+        long nextDelay = Long.MAX_VALUE;
+        int detachedThisPass = 0;
+        for (int i = pendingDetachDrawables.size() - 1; i >= 0; --i) {
+            final AnimatedEmojiDrawable d = pendingDetachDrawables.get(i);
+            if (d.attached || !d.imageReceiverAttached || d.pendingDetachAtMs == 0) {
+                d.inPendingDetachQueue = false;
+                removePendingDetachAt(i);
+            } else if (now >= d.pendingDetachAtMs) {
+                if (detachedThisPass < MAX_DETACH_PER_BATCH) {
+                    d.inPendingDetachQueue = false;
+                    removePendingDetachAt(i);
+                    d.detachImageReceiverNow();
+                    detachedThisPass++;
+                } else {
+                    nextDelay = 16;
+                }
+            } else {
+                final long remaining = d.pendingDetachAtMs - now;
+                if (remaining < nextDelay) {
+                    nextDelay = remaining;
+                }
+            }
+        }
+        if (!pendingDetachDrawables.isEmpty() && nextDelay < Long.MAX_VALUE) {
+            schedulePendingDetachFlush(Math.max(16, nextDelay));
+        }
+    };
+
+    private static void removePendingDetachAt(int index) {
+        final int last = pendingDetachDrawables.size() - 1;
+        if (index != last) {
+            pendingDetachDrawables.set(index, pendingDetachDrawables.get(last));
+        }
+        pendingDetachDrawables.remove(last);
+    }
+
+    private static void schedulePendingDetachFlush(long delayMs) {
+        final long targetMs = SystemClock.uptimeMillis() + delayMs;
+        if (pendingDetachScheduled && pendingDetachFlushTargetMs <= targetMs) {
+            return;
+        }
+        if (pendingDetachScheduled) {
+            AndroidUtilities.cancelRunOnUIThread(flushPendingDetach);
+        }
+        pendingDetachScheduled = true;
+        pendingDetachFlushTargetMs = targetMs;
+        AndroidUtilities.runOnUIThread(flushPendingDetach, delayMs);
+    }
+
+    private void detachImageReceiverNow() {
+        pendingDetachAtMs = 0;
+        if (imageReceiverAttached) {
+            imageReceiverAttached = false;
+            if (imageReceiver != null) {
+                imageReceiver.onDetachedFromWindow();
+            }
+        }
+    }
+
     private void updateAttachState() {
         if (imageReceiver == null) {
             return;
@@ -918,9 +1042,24 @@ public class AnimatedEmojiDrawable extends Drawable {
         if (attach != attached) {
             attached = attach;
             if (attached) {
-                imageReceiver.onAttachedToWindow();
+                pendingDetachAtMs = 0;
+                if (!imageReceiverAttached) {
+                    imageReceiverAttached = true;
+                    imageReceiver.onAttachedToWindow();
+                }
             } else {
-                imageReceiver.onDetachedFromWindow();
+                if (imageReceiverAttached) {
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        pendingDetachAtMs = SystemClock.uptimeMillis() + DETACH_GRACE_MS;
+                        if (!inPendingDetachQueue) {
+                            inPendingDetachQueue = true;
+                            pendingDetachDrawables.add(this);
+                        }
+                        schedulePendingDetachFlush(DETACH_GRACE_MS);
+                    } else {
+                        detachImageReceiverNow();
+                    }
+                }
             }
             if (LOG_MEMORY_LEAK) {
                 if (attachedDrawable == null) {
@@ -952,6 +1091,7 @@ public class AnimatedEmojiDrawable extends Drawable {
                     for (int j = 0; j < array.size(); ++j) {
                         final AnimatedEmojiDrawable drawable = array.valueAt(j);
                         if (!drawable.attached) {
+                            drawable.detachImageReceiverNow();
                             array.removeAt(j);
                             j--;
                         }
@@ -1022,6 +1162,8 @@ public class AnimatedEmojiDrawable extends Drawable {
 
     private ColorFilter colorFilterToSet;
     private ColorFilter lastColorFilter;
+    private ColorFilter appliedColorFilter;
+    private boolean colorFilterApplied;
 
     /** the filter passed to setColorFilter last (lets ThemeBind.drawableColorFilter re-apply it on theme changes) */
     @Nullable
@@ -1036,7 +1178,11 @@ public class AnimatedEmojiDrawable extends Drawable {
         if (imageReceiver == null || document == null) {
             colorFilterToSet = colorFilter;
         } else if (canOverrideColor()) {
-            imageReceiver.setColorFilter(colorFilter);
+            if (!colorFilterApplied || appliedColorFilter != colorFilter) {
+                appliedColorFilter = colorFilter;
+                colorFilterApplied = true;
+                imageReceiver.setColorFilter(colorFilter);
+            }
         }
     }
 
@@ -1559,6 +1705,9 @@ public class AnimatedEmojiDrawable extends Drawable {
                 if (animatedEmojiDrawable != null && animatedEmojiDrawable.attached) {
                     animatedEmojiDrawable.initDocument(true);
                 } else {
+                    if (animatedEmojiDrawable != null) {
+                        animatedEmojiDrawable.detachImageReceiverNow();
+                    }
                     map.remove(documentId);
                 }
             }
