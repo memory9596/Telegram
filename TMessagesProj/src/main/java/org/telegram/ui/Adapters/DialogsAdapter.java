@@ -138,7 +138,6 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
     RecyclerListView recyclerListView;
     private PullForegroundDrawable pullForegroundDrawable;
     ArrayList<ItemInternal> itemInternals = new ArrayList<>();
-    ArrayList<ItemInternal> oldItems = new ArrayList<>();
 
     private Drawable arrowDrawable;
 
@@ -555,11 +554,10 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
             return;
         }
         isCalculatingDiff = true;
-        oldItems = new ArrayList<>();
-        oldItems.addAll(itemInternals);
-        updateItemList();
-        ArrayList<ItemInternal> newItems = new ArrayList<>(itemInternals);
-        itemInternals = oldItems;
+        // Keep the published list intact until the diff is ready, including during a full refresh.
+        final ArrayList<ItemInternal> oldItems = itemInternals;
+        final ArrayList<ItemInternal> newItems = new ArrayList<>(oldItems.size());
+        updateItemList(newItems);
 
         DiffUtil.Callback callback = new DiffUtil.Callback() {
             @Override
@@ -582,35 +580,36 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
                 return oldItems.get(oldItemPosition).viewType == newItems.get(newItemPosition).viewType;
             }
         };
-        if (itemInternals.size() < 50 || !ALLOW_UPDATE_IN_BACKGROUND) {
-            DiffUtil.DiffResult result = DiffUtil.calculateDiff(callback);
-            isCalculatingDiff = false;
-            if (saveScrollPosition != null) {
-                saveScrollPosition.run();
-            }
-            itemInternals = newItems;
-            result.dispatchUpdatesTo(this);
+        if (oldItems.size() < 50 || !ALLOW_UPDATE_IN_BACKGROUND) {
+            applyDiff(oldItems, newItems, DiffUtil.calculateDiff(callback), saveScrollPosition);
         } else {
             Utilities.searchQueue.postRunnable(() -> {
                 DiffUtil.DiffResult result = DiffUtil.calculateDiff(callback);
-                AndroidUtilities.runOnUIThread(() -> {
-                    if (!isCalculatingDiff) {
-                        return;
-                    }
-                    isCalculatingDiff = false;
-                    if (saveScrollPosition != null) {
-                        saveScrollPosition.run();
-                    }
-                    itemInternals = newItems;
-                    result.dispatchUpdatesTo(this);
-                    if (updateListPending) {
-                        updateListPending = false;
-                        updateList(saveScrollPosition);
-                    }
-                });
+                AndroidUtilities.runOnUIThread(() -> applyDiff(oldItems, newItems, result, saveScrollPosition));
             });
         }
+    }
 
+    private void applyDiff(ArrayList<ItemInternal> oldItems, ArrayList<ItemInternal> newItems,
+                           DiffUtil.DiffResult result, Runnable saveScrollPosition) {
+        // A full refresh replaces the list even if another diff has already started.
+        if (itemInternals != oldItems) {
+            return;
+        }
+        if (saveScrollPosition != null) {
+            saveScrollPosition.run();
+            if (itemInternals != oldItems) {
+                return;
+            }
+        }
+        itemInternals = newItems;
+        isCalculatingDiff = false;
+        boolean pending = updateListPending;
+        updateListPending = false;
+        result.dispatchUpdatesTo(this);
+        if (pending && itemInternals == newItems && !isCalculatingDiff) {
+            updateList(saveScrollPosition);
+        }
     }
 
     @Override
@@ -619,7 +618,8 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
             itemInternals = new ArrayList<>();
         }
         isCalculatingDiff = false;
-        updateItemList();
+        updateListPending = false;
+        updateItemList(itemInternals);
         super.notifyDataSetChanged();
     }
 
@@ -1612,8 +1612,7 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
     }
 
 
-    private void updateItemListForCommunity() {
-        itemInternals.clear();
+    private void updateItemListForCommunity(ArrayList<ItemInternal> itemInternals) {
         updateHasHints();
 
         MessagesController messagesController = MessagesController.getInstance(currentAccount);
@@ -1657,13 +1656,13 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
         }
     }
 
-    private void updateItemList() {
+    private void updateItemList(ArrayList<ItemInternal> itemInternals) {
+        itemInternals.clear();
         if (communityId != 0) {
-            updateItemListForCommunity();
+            updateItemListForCommunity(itemInternals);
             return;
         }
 
-        itemInternals.clear();
         updateHasHints();
 
         MessagesController messagesController = MessagesController.getInstance(currentAccount);
