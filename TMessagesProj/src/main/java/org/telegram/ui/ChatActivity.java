@@ -17629,6 +17629,9 @@ public class ChatActivity extends BaseFragment implements
             if (view instanceof ChatMessageCell) {
                 messageCell = (ChatMessageCell) view;
                 messageCell.setDownloadVisible(bottom > clipTopFinal && top < clipBottomFinal);
+                if (bottom > 0 && top < height) {
+                    messageCell.checkPartialTextBlocks(height);
+                }
             }
             if (bottom <= clipTopFinal || top > clipBottomFinal) {
                 // still drawn under the header and into its glass: their service fills need the place too
