@@ -21696,7 +21696,6 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             return;
         }
         setupTextColors();
-        canvas.save();
         float renderingAlpha = alpha;
         if (currentMessagesGroup != null) {
             renderingAlpha = currentMessagesGroup.transitionParams.captionEnterProgress * alpha;
@@ -21704,6 +21703,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         if (renderingAlpha == 0) {
             return;
         }
+        canvas.save();
 
         float captionY = this.captionY;
         float captionX = this.captionX;

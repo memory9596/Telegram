@@ -42,9 +42,6 @@ public class Blur3Utils {
         return true;
     }
 
-    private static final RectF captureTmpRectF = new RectF();
-    private static final RectF captureTmpChildPos = new RectF();
-
     public static void captureRelativeParent(IBlur3Capture capture, Canvas canvas, RectF position, View view, ViewGroup parent) {
         captureRelativeParent(capture, canvas, position, view, parent, 255);
     }
@@ -53,29 +50,28 @@ public class Blur3Utils {
             return;
         }
 
-        if (ViewPositionWatcher.computeRectInParent(view, parent, captureTmpChildPos)) {
-            final float oX = captureTmpChildPos.left;
-            final float oY = captureTmpChildPos.top;
-            captureTmpRectF.set(position);
-            captureTmpRectF.offset(-oX, -oY);
+        final int saveCount = canvas.getSaveCount();
+        final RectF local = acquireLocalRect();
+        try {
+            if (!ViewPositionWatcher.computeRectInParent(view, parent, local)) {
+                return;
+            }
+            final float oX = local.left;
+            final float oY = local.top;
+            local.set(position);
+            local.offset(-oX, -oY);
 
-            final boolean needSaveTranslation = oX != 0 || oY != 0;
-            final boolean needSaveAlpha = alpha != 255;
-
-            if (needSaveTranslation) {
+            if (oX != 0 || oY != 0) {
                 canvas.save();
                 canvas.translate(oX, oY);
             }
-            if (needSaveAlpha) {
-                canvas.saveLayerAlpha(captureTmpRectF, alpha);
+            if (alpha != 255) {
+                canvas.saveLayerAlpha(local, alpha);
             }
-            capture.capture(canvas, captureTmpRectF);
-            if (needSaveAlpha) {
-                canvas.restore();
-            }
-            if (needSaveTranslation) {
-                canvas.restore();
-            }
+            capture.capture(canvas, local);
+        } finally {
+            localDepth--;
+            canvas.restoreToCount(saveCount);
         }
     }
 
@@ -85,12 +81,19 @@ public class Blur3Utils {
     }
 
     /**
-     * Areas of nested {@link #captureTransformed} calls: each level keeps its own while the inner ones run. Shared
-     * scratch state: captureTransformed runs on the UI thread only.
+     * Areas of nested relative and transformed captures: each active level owns its rectangle while inner calls run.
+     * Shared scratch state is UI-thread only; callback rectangles are borrowed for the duration of the callback.
      */
     private static final java.util.ArrayList<RectF> localRects = new java.util.ArrayList<>();
     private static final Matrix inverseTmp = new Matrix();
     private static int localDepth;
+
+    private static RectF acquireLocalRect() {
+        if (localDepth == localRects.size()) {
+            localRects.add(new RectF());
+        }
+        return localRects.get(localDepth++);
+    }
 
     /**
      * Captures {@code view} as its parent draws it: {@code canvas} and {@code position} are in the parent's coordinates;
@@ -101,11 +104,8 @@ public class Blur3Utils {
         if (view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0f) {
             return;
         }
-        if (localDepth == localRects.size()) {
-            localRects.add(new RectF());
-        }
-        final RectF local = localRects.get(localDepth++);
         final int saveCount = canvas.save();
+        final RectF local = acquireLocalRect();
         try {
             canvas.translate(view.getLeft(), view.getTop());
             local.set(position);
@@ -128,8 +128,8 @@ public class Blur3Utils {
             }
             content.capture(canvas, local);
         } finally {
-            canvas.restoreToCount(saveCount);
             localDepth--;
+            canvas.restoreToCount(saveCount);
         }
     }
 

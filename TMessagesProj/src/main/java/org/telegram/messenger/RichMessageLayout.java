@@ -282,12 +282,17 @@ public class RichMessageLayout {
     }
 
     public boolean needsUpdate(TL_iv.RichMessage newRichMessage, int maxWidth) {
-        return (
-            richMessage != newRichMessage ||
-            fontSize != SharedConfig.fontSize ||
-            Math.abs(density - AndroidUtilities.density) > 0.1f ||
-            maxWidth != this.maxWidth
-        );
+        return layoutInputsChanged(richMessage, this.maxWidth, fontSize, density,
+                newRichMessage, maxWidth, SharedConfig.fontSize, AndroidUtilities.density);
+    }
+
+    // MessageObject.checkLayout invalidates on every density change. Keep the
+    // inner rich-layout reuse check consistent, including changes too small to
+    // alter the integer maxWidth; cached measurements must not mix densities.
+    static boolean layoutInputsChanged(Object laidOutMessage, int laidOutWidth, int laidOutFontSize, float laidOutDensity,
+                                       Object message, int width, int fontSize, float density) {
+        return laidOutMessage != message || laidOutWidth != width
+                || laidOutFontSize != fontSize || laidOutDensity != density;
     }
 
     public void setResourcesProvider(Theme.ResourcesProvider resourcesProvider) {
