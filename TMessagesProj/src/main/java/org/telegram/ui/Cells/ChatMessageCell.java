@@ -11249,8 +11249,20 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         }
     }
 
+    private int drawInvalidationGeneration;
+    private View invalidateWithParent;
+
+    public int getDrawInvalidationGeneration() {
+        return drawInvalidationGeneration;
+    }
+
+    public void setInvalidateWithParent(View viewToInvalidate) {
+        invalidateWithParent = viewToInvalidate;
+    }
+
     @Override
     public void invalidate() {
+        drawInvalidationGeneration++;
         if (currentMessageObject == null) {
             return;
         }
@@ -11262,6 +11274,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             invalidateListener.run();
         }
         super.invalidate();
+        if (invalidateWithParent != null) {
+            invalidateWithParent.invalidate();
+        }
         if ((invalidatesParent || currentMessagesGroup != null && invalidateParentForce()) && getParent() != null) {
             View parent = (View) getParent();
             if (parent.getParent() != null) {
@@ -11290,6 +11305,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
 
     @Override
     public void invalidate(int l, int t, int r, int b) {
+        drawInvalidationGeneration++;
         if (currentMessageObject == null) {
             return;
         }
@@ -11301,6 +11317,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             invalidateListener.run();
         }
         super.invalidate(l, t, r, b);
+        if (invalidateWithParent != null) {
+            invalidateWithParent.invalidate();
+        }
         if (invalidatesParent) {
             if (getParent() != null) {
                 View parent = (View) getParent();

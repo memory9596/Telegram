@@ -51,6 +51,7 @@ import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Region;
+import android.graphics.RenderNode;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
@@ -368,6 +369,7 @@ import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -1067,6 +1069,7 @@ public class ChatActivity extends BaseFragment implements
     private BlurredBackgroundDrawableViewFactory scrimBlur3Factory = new BlurredBackgroundDrawableViewFactory(scrimBlur3SourceBitmap);
     private GlassSourceRenderNode reactionsGlassSource;
     private BlurredBackgroundDrawableViewFactory reactionsGlassFactory;
+    private int scrimBlurGeneration;
 
     private BlurredBackgroundDrawableViewFactory getReactionsGlassFactory() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return scrimBlur3Factory;
@@ -1108,7 +1111,20 @@ public class ChatActivity extends BaseFragment implements
     private Paint actionBarBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private float scrimPaintAlpha = 0f;
     private boolean scrimProgressDirection;
+    private static final class ScrimCellCacheEntry {
+        Object renderNode;
+        int gen;
+        int width;
+        int height;
+        float compactProgress = -1f;
+        long themeGen;
+        boolean grouped;
+    }
+
     private View scrimView;
+    private IdentityHashMap<ChatMessageCell, ScrimCellCacheEntry> scrimCellCache;
+    private final ArrayList<ChatMessageCell> scrimInvalidateBoundCells = new ArrayList<>();
+    private boolean deferredBlurCaptureDuringScrim;
     private float scrimViewAlpha = 1f;
     private float scrimViewProgress = 0f;
     private Integer scrimViewReaction;
@@ -3510,6 +3526,7 @@ public class ChatActivity extends BaseFragment implements
         TranscribeButton.stopLocal(dialog_id); // [DICTATION] on-device transcriptions of this chat's voice messages
         getMessagesController().setSkipPeerDialogOnLoad(classGuid, false);
         cancelPendingQuickShare();
+        discardScrimCellRenderNode();
         if (quickShareAlert != null) {
             quickShareAlert.dismissInternal();
         }
@@ -11536,18 +11553,55 @@ public class ChatActivity extends BaseFragment implements
         dimBehindView(value, false, view != sideControlsButtonsLayout);
     }
 
+    private void discardScrimCellRenderNode() {
+        if (scrimCellCache != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                for (ScrimCellCacheEntry entry : scrimCellCache.values()) {
+                    if (entry != null && entry.renderNode instanceof RenderNode) {
+                        ((RenderNode) entry.renderNode).discardDisplayList();
+                    }
+                }
+            }
+            scrimCellCache.clear();
+        }
+    }
+
     private void setScrimView(View scrimView) {
         if (this.scrimView == scrimView) {
             return;
         }
-        if (this.scrimView != null) {
-            if (this.scrimView instanceof ChatActionCell) {
-                ((ChatActionCell) this.scrimView).setInvalidateWithParent(null);
-            }
+        discardScrimCellRenderNode();
+        if (this.scrimView instanceof ChatActionCell) {
+            ((ChatActionCell) this.scrimView).setInvalidateWithParent(null);
         }
+        for (int a = 0, N = scrimInvalidateBoundCells.size(); a < N; a++) {
+            scrimInvalidateBoundCells.get(a).setInvalidateWithParent(null);
+        }
+        scrimInvalidateBoundCells.clear();
+
         this.scrimView = scrimView;
         if (this.scrimView instanceof ChatActionCell) {
             ((ChatActionCell) this.scrimView).setInvalidateWithParent(fragmentView);
+        } else if (this.scrimView instanceof ChatMessageCell) {
+            ChatMessageCell scrimCell = (ChatMessageCell) this.scrimView;
+            scrimCell.setInvalidateWithParent(fragmentView);
+            scrimInvalidateBoundCells.add(scrimCell);
+            MessageObject.GroupedMessages scrimGroup = scrimCell.getCurrentMessagesGroup();
+            if (scrimGroup != null && chatListView != null) {
+                for (int a = 0, N = chatListView.getChildCount(); a < N; a++) {
+                    View child = chatListView.getChildAt(a);
+                    if (child instanceof ChatMessageCell && child != scrimCell) {
+                        ChatMessageCell sibling = (ChatMessageCell) child;
+                        if (sibling.getCurrentMessagesGroup() == scrimGroup) {
+                            sibling.setInvalidateWithParent(fragmentView);
+                            scrimInvalidateBoundCells.add(sibling);
+                        }
+                    }
+                }
+            }
+        } else if (this.scrimView == null && deferredBlurCaptureDuringScrim) {
+            deferredBlurCaptureDuringScrim = false;
+            getGlassEngine().invalidate();
         }
     }
     public void dimBehindView(boolean enable) {
@@ -11629,7 +11683,20 @@ public class ChatActivity extends BaseFragment implements
             animators.add(scrimPaintAlphaAnimator = ValueAnimator.ofFloat(0, value));
 
             if (blur) {
-                ScrimOptions.makeGlobalBlurBitmaps((bitmapBg, bitmapOptions) -> {
+                final int generation = ++scrimBlurGeneration;
+                ScrimOptions.makeGlobalBlurBitmapsAsync(getParentActivity(), (bitmapBg, bitmapOptions) -> {
+                    if (generation != scrimBlurGeneration || isFinished || fragmentView == null || scrimView == null) {
+                        if (bitmapBg != null) {
+                            bitmapBg.recycle();
+                        }
+                        if (bitmapOptions != null) {
+                            bitmapOptions.recycle();
+                        }
+                        return;
+                    }
+                    if (scrimBlurBitmap != null) {
+                        scrimBlurBitmap.recycle();
+                    }
                     scrimBlurBitmap = bitmapBg;
                     scrimBlurBitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
                     scrimBlurBitmapPaint.setShader(scrimBlurBitmapShader = new BitmapShader(scrimBlurBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
@@ -11637,9 +11704,11 @@ public class ChatActivity extends BaseFragment implements
                     scrimBlur3SourceBitmap.setBitmap(bitmapOptions);
                     Blur3Utils.checkBitmapSourceMatrixScale(scrimBlur3SourceBitmap, fragmentView);
                     invalidateScrimGlass();
+                    fragmentView.invalidate();
                 });
             }
         } else {
+            scrimBlurGeneration++;
             scrimViewProgress = scrimPaintAlpha / max;
             scrimProgressDirection = false;
             animators.add(scrimPaintAlphaAnimator = ValueAnimator.ofFloat(scrimPaintAlpha, 0));
@@ -12691,7 +12760,14 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void updateScrimSourceBitmap() {
-        ScrimOptions.makeGlobalBlurBitmaps((bitmapBg, bitmapOptions) -> {
+        final int generation = ++scrimBlurGeneration;
+        ScrimOptions.makeGlobalBlurBitmapForOptions(getParentActivity(), bitmapOptions -> {
+            if (generation != scrimBlurGeneration || isFinished || fragmentView == null) {
+                if (bitmapOptions != null) {
+                    bitmapOptions.recycle();
+                }
+                return;
+            }
             scrimBlur3SourceBitmap.setBitmap(bitmapOptions);
             Blur3Utils.checkBitmapSourceMatrixScale(scrimBlur3SourceBitmap, fragmentView);
             invalidateScrimGlass();
@@ -13350,6 +13426,7 @@ public class ChatActivity extends BaseFragment implements
         scrimViewReaction = null;
         scrimPaintAlpha = scrimViewProgress = 0;
         scrimViewAlpha = 1;
+        scrimBlurGeneration++;
         if (scrimBlurBitmap != null) {
             scrimBlurBitmapShader = null;
             scrimBlurBitmapPaint = null;
@@ -19596,10 +19673,6 @@ public class ChatActivity extends BaseFragment implements
                             groupedBackgroundWasDraw = true;
                         }
 
-                        if (cell != null && cell.getPhotoImage().isAnimationRunning()) {
-                            invalidate();
-                        }
-
                         float viewClipLeft = chatListView.getLeft();
                         float viewClipTop = listTop;
                         float viewClipRight = chatListView.getRight();
@@ -19650,16 +19723,73 @@ public class ChatActivity extends BaseFragment implements
                             }
                             canvas.clipRect(viewClipLeft, viewClipTop, viewClipRight, viewClipBottom);
                             canvas.translate(chatListView.getLeft() + child.getX(), chatListView.getY() + child.getY());
-                            if (cell != null && scrimGroup == null && cell.drawBackgroundInParent()) {
-                                canvas.save();
-                                canvas.translate(0, cell.getPaddingTop());
-                                cell.drawBackgroundInternal(canvas, true);
-                                canvas.restore();
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canvas.isHardwareAccelerated()
+                                    && cell != null && scrimViewTask == null && scrimViewReaction == null
+                                    && !cell.getTransitionParams().animateBackgroundBoundsInner
+                                    && cell.getWidth() > 0 && cell.getHeight() > 0) {
+                                final int cellW = cell.getWidth();
+                                final int cellH = cell.getHeight();
+                                final int cellGen = cell.getDrawInvalidationGeneration();
+                                final boolean grouped = scrimGroup != null;
+                                final float compactProgress = !grouped && isCompactMode() ? scrimViewProgress : 0f;
+                                final long themeGen = Theme.getThemeGenerationId();
+                                if (scrimCellCache == null) {
+                                    scrimCellCache = new IdentityHashMap<>();
+                                }
+                                ScrimCellCacheEntry entry = scrimCellCache.get(cell);
+                                if (entry == null) {
+                                    entry = new ScrimCellCacheEntry();
+                                    scrimCellCache.put(cell, entry);
+                                }
+                                RenderNode node = (RenderNode) entry.renderNode;
+                                if (node == null) {
+                                    node = new RenderNode("ScrimMessageCell");
+                                    node.setClipToBounds(false);
+                                    entry.renderNode = node;
+                                }
+                                if (!node.hasDisplayList()
+                                        || entry.gen != cellGen
+                                        || entry.width != cellW
+                                        || entry.height != cellH
+                                        || entry.compactProgress != compactProgress
+                                        || entry.themeGen != themeGen
+                                        || entry.grouped != grouped) {
+                                    node.setPosition(0, 0, cellW, cellH);
+                                    Canvas rc = node.beginRecording(cellW, cellH);
+                                    try {
+                                        if (!grouped && cell.drawBackgroundInParent()) {
+                                            rc.save();
+                                            rc.translate(0, cell.getPaddingTop());
+                                            cell.drawBackgroundInternal(rc, true);
+                                            rc.restore();
+                                        }
+                                        if (!grouped) {
+                                            cell.drawCompactScrimBackground(rc, scrimViewProgress);
+                                        }
+                                        child.draw(rc);
+                                    } finally {
+                                        node.endRecording();
+                                    }
+                                    entry.gen = cellGen;
+                                    entry.width = cellW;
+                                    entry.height = cellH;
+                                    entry.compactProgress = compactProgress;
+                                    entry.themeGen = themeGen;
+                                    entry.grouped = grouped;
+                                }
+                                canvas.drawRenderNode(node);
+                            } else {
+                                if (cell != null && scrimGroup == null && cell.drawBackgroundInParent()) {
+                                    canvas.save();
+                                    canvas.translate(0, cell.getPaddingTop());
+                                    cell.drawBackgroundInternal(canvas, true);
+                                    canvas.restore();
+                                }
+                                if (cell != null && scrimGroup == null) {
+                                    cell.drawCompactScrimBackground(canvas, scrimViewProgress);
+                                }
+                                child.draw(canvas);
                             }
-                            if (cell != null && scrimGroup == null) {
-                                cell.drawCompactScrimBackground(canvas, scrimViewProgress);
-                            }
-                            child.draw(canvas);
                             if (cell != null && cell.hasOutboundsContent()) {
                                 canvas.save();
                                 canvas.translate(0, cell.getPaddingTop());
@@ -33186,7 +33316,7 @@ public class ChatActivity extends BaseFragment implements
             } else if (type >= 0 || type == -1 && single && (message.isSending() || message.isEditing()) && currentEncryptedChat == null) {
                 selectedObject = message;
                 selectedObjectGroup = groupedMessages;
-                fillMessageMenu(primaryMessage, icons, items, options);
+                fillMessageMenu(primaryMessage, icons, items, options, type);
             }
 
             if (selectedObject != null && selectedObject.isHiddenSensitive() && !selectedObject.isMediaSpoilersRevealed) {
@@ -34233,15 +34363,19 @@ public class ChatActivity extends BaseFragment implements
                             });
                         } else if (LanguageDetector.hasSupport()) {
                             final String[] fromLang = {null};
+                            final MessageObject langMessage = selectedObject != null ? selectedObject : message;
                             cell.setVisibility(View.GONE);
                             waitForLangDetection.set(true);
                             LanguageDetector.detectLanguage(
                                 finalMessageText.toString(),
                                 (String lang) -> {
                                     fromLang[0] = lang;
+                                    if (lang != null && langMessage != null && langMessage.messageOwner != null && langMessage.messageOwner.originalLanguage == null) {
+                                        langMessage.messageOwner.originalLanguage = lang;
+                                    }
                                     if (fromLang[0] != null && (!fromLang[0].equals(toLang) || !fromLang[0].equals(toLangDefault) || fromLang[0].equals(TranslateController.UNKNOWN_LANGUAGE)) && (
                                         translateEnabled && !RestrictedLanguagesSelectActivity.getRestrictedLanguages().contains(fromLang[0]) ||
-                                        (currentChat != null && (currentChat.has_link || ChatObject.isPublic(currentChat)) || selectedObject.messageOwner.fwd_from != null) && ("uk".equals(fromLang[0]) || "ru".equals(fromLang[0]))
+                                        (currentChat != null && (currentChat.has_link || ChatObject.isPublic(currentChat)) || message.messageOwner.fwd_from != null) && ("uk".equals(fromLang[0]) || "ru".equals(fromLang[0]))
                                     )) {
                                         cell.setVisibility(View.VISIBLE);
                                     }
@@ -34289,7 +34423,8 @@ public class ChatActivity extends BaseFragment implements
                                     updateTopPanel(true);
                                 }
                             });
-                            cell.postDelayed(() -> {
+                            // This item is not attached until showMenu runs, so its postDelayed cannot bound the wait.
+                            AndroidUtilities.runOnUIThread(() -> {
                                 if (onLangDetectionDone.get() != null) {
                                     onLangDetectionDone.getAndSet(null).run();
                                 }
@@ -34607,7 +34742,6 @@ public class ChatActivity extends BaseFragment implements
                                 showDialog(alert);
                             });
                             popupLayout.addView(button, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-                            popupLayout.precalculateHeight();
                         }
                     }
                 }
@@ -34660,11 +34794,11 @@ public class ChatActivity extends BaseFragment implements
                 scrimPopupWindow.setAnimationStyle(0);
             }
             scrimPopupWindow.setFocusable(true);
+            popupLayout.setFitItems(true);
             scrimPopupContainerLayout.measure(View.MeasureSpec.makeMeasureSpec(AndroidUtilities.dp(1000), View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(AndroidUtilities.dp(1000), View.MeasureSpec.AT_MOST));
             scrimPopupWindow.setInputMethodMode(ActionBarPopupWindow.INPUT_METHOD_NOT_NEEDED);
             scrimPopupWindow.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
             scrimPopupWindow.getContentView().setFocusableInTouchMode(true);
-            popupLayout.setFitItems(true);
 
             ItemOptions.setGapBackgroundColor(popupLayout, Theme.multAlpha(getThemedColor(Theme.key_actionBarDefaultSubmenuItem), 0.06f));
 
@@ -34712,17 +34846,18 @@ public class ChatActivity extends BaseFragment implements
             final int finalPopupY = scrimPopupY = popupY;
             scrimPopupContainerLayout.setMaxHeight(maxY + height - popupY);
             ReactionsContainerLayout finalReactionsLayout = reactionsLayout;
+            final ActionBarPopupWindow menuWindow = scrimPopupWindow;
             Runnable showMenu = () -> {
-                if (scrimPopupWindow == null || fragmentView == null || scrimPopupWindow.isShowing() || !AndroidUtilities.isActivityRunning(getParentActivity())) {
+                if (scrimPopupWindow != menuWindow || fragmentView == null || menuWindow.isShowing() || !AndroidUtilities.isActivityRunning(getParentActivity())) {
                     return;
                 }
-                scrimPopupWindow.showAtLocation(chatListView, Gravity.LEFT | Gravity.TOP, finalPopupX, finalPopupY);
-                keepScrimPopupAboveKeyboard(scrimPopupWindow);
+                menuWindow.showAtLocation(chatListView, Gravity.LEFT | Gravity.TOP, finalPopupX, finalPopupY);
+                keepScrimPopupAboveKeyboard(menuWindow);
                 if (isReactionsAvailableFinal && finalReactionsLayout != null) {
                     finalReactionsLayout.startEnterAnimation(true);
                 }
                 AndroidUtilities.runOnUIThread(() -> {
-                    if (scrimPopupWindowItems != null && scrimPopupWindowItems.length > 0 && scrimPopupWindowItems[0] != null) {
+                    if (scrimPopupWindow == menuWindow && scrimPopupWindowItems != null && scrimPopupWindowItems.length > 0 && scrimPopupWindowItems[0] != null) {
                         scrimPopupWindowItems[0].requestFocus();
                         scrimPopupWindowItems[0].performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
                         scrimPopupWindowItems[0].sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_FOCUSED);
@@ -47705,9 +47840,13 @@ public class ChatActivity extends BaseFragment implements
         ArrayList<CharSequence> items,
         ArrayList<Integer> options
     ) {
+        fillMessageMenu(primaryMessage, icons, items, options, getMessageType(selectedObject));
+    }
+
+    private void fillMessageMenu(MessageObject primaryMessage, ArrayList<Integer> icons,
+                                 ArrayList<CharSequence> items, ArrayList<Integer> options, int type) {
         final MessageObject message = selectedObject;
         final MessageObject.GroupedMessages groupedMessages = selectedObjectGroup;
-        final int type = getMessageType(message);
         final boolean isEphemeral = message.isEphemeral();
         final boolean isEphemeralFromBot = isEphemeral && !message.isOut();
 
@@ -49253,6 +49392,10 @@ public class ChatActivity extends BaseFragment implements
     private void invalidateBlurCaptures(int flags) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || scrollableViewNoiseSuppressor == null
                 || !GlassEngine.getCurrentGlassSettings().isBlurEnabled) {
+            return;
+        }
+        if (scrimView != null && (scrimBlurBitmap != null || scrimPopupWindow != null)) {
+            deferredBlurCaptureDuringScrim = true;
             return;
         }
 
