@@ -2063,10 +2063,6 @@ public class ImageReceiver implements NotificationCenter.NotificationCenterDeleg
             } else {
                 checkAlphaAnimation(animationNotReady);
             }
-
-            if (drawable == null && animationNotReady) {
-                invalidate();
-            }
         } catch (Exception e) {
             FileLog.e(e);
         }
