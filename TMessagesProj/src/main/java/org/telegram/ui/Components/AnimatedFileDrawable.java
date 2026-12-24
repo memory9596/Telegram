@@ -381,6 +381,9 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
                 if (result == -1) {
                     AndroidUtilities.runOnUIThread(uiRunnableNoFrame);
                 } else {
+                    if (backgroundBuffer.bitmap != null && !backgroundBuffer.bitmap.isRecycled()) {
+                        backgroundBuffer.bitmap.prepareToDraw();
+                    }
                     AndroidUtilities.runOnUIThread(uiRunnable);
                 }
                 return;
@@ -430,6 +433,9 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
 
                     backgroundBuffer.time = metaData[3];
                     backgroundBuffer.opaque = mDecoder.isLastFrameOpaque();
+                    if (backgroundBuffer.bitmap != null && !backgroundBuffer.bitmap.isRecycled()) {
+                        backgroundBuffer.bitmap.prepareToDraw();
+                    }
                 }
             } else {
                 AndroidUtilities.runOnUIThread(uiRunnableNoFrame);

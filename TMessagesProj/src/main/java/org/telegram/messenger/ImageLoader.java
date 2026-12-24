@@ -857,6 +857,7 @@ public class ImageLoader {
                 } catch (Exception e) {
                     FileLog.e(e);
                 }
+                originalBitmap.prepareToDraw();
                 final BitmapDrawable bitmapDrawable = new BitmapDrawable(originalBitmap);
                 final ArrayList<ImageReceiver> finalImageReceiverArray = new ArrayList<>(info.imageReceiverArray);
                 final ArrayList<Integer> finalImageReceiverGuidsArray = new ArrayList<>(info.imageReceiverGuidsArray);
@@ -1742,6 +1743,12 @@ public class ImageLoader {
         }
 
         private void onPostExecute(final Drawable drawable) {
+            if (drawable instanceof BitmapDrawable && !(drawable instanceof AnimatedFileDrawable) && !(drawable instanceof RLottieDrawable)) {
+                Bitmap bitmap = ((BitmapDrawable) drawable).getBitmap();
+                if (bitmap != null && !bitmap.isRecycled()) {
+                    bitmap.prepareToDraw();
+                }
+            }
             AndroidUtilities.runOnUIThread(() -> {
                 Drawable toSet = null;
                 String decrementKey = null;
