@@ -5390,7 +5390,8 @@ public class RecyclerView extends ViewGroup implements ScrollingView,
                     }
                 }
 
-                if (!mItemDecorations.isEmpty()) {
+                final boolean didScroll = consumedX != 0 || consumedY != 0 || unconsumedX != 0 || unconsumedY != 0;
+                if (didScroll && !mItemDecorations.isEmpty()) {
                     invalidate();
                 }
 
@@ -5406,7 +5407,10 @@ public class RecyclerView extends ViewGroup implements ScrollingView,
                     dispatchOnScrolled(consumedX, consumedY);
                 }
 
-                if (!awakenScrollBars()) {
+                final boolean nestedConsumed = mReusableIntPair[0] != 0 || mReusableIntPair[1] != 0;
+                final boolean hasRunningSmoothScroller = mLayout != null && mLayout.mSmoothScroller != null
+                        && mLayout.mSmoothScroller.isRunning();
+                if ((didScroll || nestedConsumed || hasRunningSmoothScroller) && !awakenScrollBars()) {
                     invalidate();
                 }
 

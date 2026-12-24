@@ -4197,8 +4197,10 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                         fadePaintBack.setShader(new LinearGradient(0, 0, dp(24), 0, new int[]{0, 0xffffffff}, new float[]{0f, 1f}, Shader.TileMode.CLAMP));
                         fadePaintBack.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
                     }
-                    canvas.saveLayerAlpha(0, 0, getMeasuredWidth(), getMeasuredHeight(), 255, Canvas.ALL_SAVE_FLAG);
-                    canvas.clipRect(nameLeft, 0, nameLeft + nameWidth, getMeasuredHeight());
+                    final float layerTop = Math.max(0, nameTop - dp(4));
+                    final float layerBottom = Math.min(getMeasuredHeight(), nameTop + nameLayout.getHeight() + dp(4));
+                    canvas.saveLayerAlpha(nameLeft, layerTop, nameLeft + nameWidth, layerBottom, 255, Canvas.ALL_SAVE_FLAG);
+                    canvas.clipRect(nameLeft, layerTop, nameLeft + nameWidth, layerBottom);
                 }
                 if (currentDialogFolderId != 0) {
                     Theme.dialogs_namePaint[paintIndex].setColor(Theme.dialogs_namePaint[paintIndex].linkColor = Theme.getColor(Theme.key_chats_nameArchived, resourcesProvider));

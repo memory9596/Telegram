@@ -64,6 +64,8 @@ public class ChatActivityMessageMetricsView extends View implements ViewTreeObse
     private ViewGroup root, list;
     private FeedReports.Reads reads;
     private boolean updateInNextDraw, ticking;
+    private long lastProcessUptimeMs;
+    private final ArrayList<MessageObject.GroupedMessages> tmpAlbumParts = new ArrayList<>();
 
     public ChatActivityMessageMetricsView(Context context) {
         super(context);
@@ -217,7 +219,8 @@ public class ChatActivityMessageMetricsView extends View implements ViewTreeObse
 
     /** An album's rows: its loaded parts' (a split album's parts are groups of their own), one under another in id order. */
     private void albumLayout(Row row, MessageObject.GroupedMessages group) {
-        ArrayList<MessageObject.GroupedMessages> parts = new ArrayList<>();
+        ArrayList<MessageObject.GroupedMessages> parts = tmpAlbumParts;
+        parts.clear();
         androidx.collection.LongSparseArray<MessageObject.GroupedMessages> map = chat.getGroupedMessagesMap();
         for (int i = 0; i < map.size(); i++) {
             MessageObject.GroupedMessages part = map.valueAt(i);
@@ -263,6 +266,7 @@ public class ChatActivityMessageMetricsView extends View implements ViewTreeObse
     }
 
     private void processCurrentFrame() {
+        lastProcessUptimeMs = SystemClock.uptimeMillis();
         if (root == null || list == null || reads == null) return;
         if (chat.feedVisit != null && !FeedReports.isVisitOn(chat.getCurrentAccount(), chat, chat.feedVisit)) chat.feedVisit = null;
         rows.clear();
@@ -365,8 +369,12 @@ public class ChatActivityMessageMetricsView extends View implements ViewTreeObse
     @Override
     public boolean onPreDraw() {
         if (updateInNextDraw) {
-            processCurrentFrame();
             updateInNextDraw = false;
+            if (!DRAW_DEBUG && SystemClock.uptimeMillis() - lastProcessUptimeMs < 100) {
+                startTick(100);
+                return true;
+            }
+            processCurrentFrame();
             if (rows.size() > 0) startTick(100); // a forward scrolled in
         }
         return true;

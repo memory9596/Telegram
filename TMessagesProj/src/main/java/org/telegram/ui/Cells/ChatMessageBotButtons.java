@@ -351,12 +351,34 @@ class ChatMessageBotButtons {
 
         float top = cell.layoutHeight - dp(2) + cell.transitionParams.deltaBottom;
         float height = 0;
+        float rejectLeft = Float.POSITIVE_INFINITY;
+        float rejectTop = Float.POSITIVE_INFINITY;
+        float rejectRight = Float.NEGATIVE_INFINITY;
+        float rejectBottom = Float.NEGATIVE_INFINITY;
         for (int a = 0; a < botButtons.size(); a++) {
             BotButton button = botButtons.get(a);
             int bottom = button.y + button.height;
             if (bottom > height) {
                 height = bottom;
             }
+            final float scale = 0.96f + 0.04f * (1f - button.pressT);
+            final float extraScale = Math.max(0f, scale - 1f) * 0.5f;
+            final float bw = button.width * widthForButtons;
+            final float padX = bw * extraScale + 1f;
+            final float padY = button.height * extraScale + 1f;
+            final float bx = button.x * widthForButtons + addX;
+            final float bLeft = bx - padX;
+            final float bRight = bx + bw + padX;
+            final float bTop = top + button.y - padY;
+            final float bBottom = top + bottom + padY;
+            if (bLeft < rejectLeft) rejectLeft = bLeft;
+            if (bRight > rejectRight) rejectRight = bRight;
+            if (bTop < rejectTop) rejectTop = bTop;
+            if (bBottom > rejectBottom) rejectBottom = bBottom;
+        }
+        if (rejectLeft >= rejectRight || rejectTop >= rejectBottom
+                || canvas.quickReject(rejectLeft, rejectTop, rejectRight, rejectBottom)) {
+            return;
         }
         cell.rect.set(0, top, cell.getMeasuredWidth(), top + height);
         if (alpha != 0xFF) {

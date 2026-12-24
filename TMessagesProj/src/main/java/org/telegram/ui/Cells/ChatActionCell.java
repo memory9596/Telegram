@@ -159,9 +159,11 @@ import org.telegram.ui.community.CommunityUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Stack;
@@ -404,6 +406,11 @@ public class ChatActionCell extends BaseCell implements DownloadController.FileD
 
     private MessageObject currentMessageObject;
     private int customDate;
+    private boolean customDateScheduled;
+    private int customDateDayStart;
+    private int customDateDayEnd = Integer.MIN_VALUE;
+    private long customDateDayCacheValidUntilMs;
+    private String customDateTimeZoneId;
     private CharSequence customText;
     private GiftSheet.CardBackground cardBackground;
 
@@ -584,8 +591,19 @@ public class ChatActionCell extends BaseCell implements DownloadController.FileD
     }
 
     public void setCustomDate(int date, boolean scheduled, boolean inLayout) {
-        if (customDate == date || customDate / 3600 == date / 3600) {
+        if (customDate == date && customDateScheduled == scheduled) {
             return;
+        }
+        if (scheduled) {
+            if (customDateScheduled && customDate / 3600 == date / 3600) {
+                return;
+            }
+        } else if (!customDateScheduled && customDate != 0 && date >= customDateDayStart && date < customDateDayEnd) {
+            final long nowMs = System.currentTimeMillis();
+            if (nowMs < customDateDayCacheValidUntilMs && TimeZone.getDefault().getID().equals(customDateTimeZoneId)) {
+                customDate = date;
+                return;
+            }
         }
         CharSequence newText;
         if (scheduled) {
@@ -594,10 +612,29 @@ public class ChatActionCell extends BaseCell implements DownloadController.FileD
             } else {
                 newText = formatString("MessageScheduledOn", R.string.MessageScheduledOn, LocaleController.formatDateChat(date));
             }
+            customDateDayEnd = Integer.MIN_VALUE;
         } else {
             newText = LocaleController.formatDateChat(date);
+            Calendar calendar = Calendar.getInstance();
+            long nowMs = calendar.getTimeInMillis();
+            customDateTimeZoneId = calendar.getTimeZone().getID();
+            calendar.set(Calendar.HOUR_OF_DAY, 0);
+            calendar.set(Calendar.MINUTE, 0);
+            calendar.set(Calendar.SECOND, 0);
+            calendar.set(Calendar.MILLISECOND, 0);
+            calendar.add(Calendar.DAY_OF_YEAR, 1);
+            customDateDayCacheValidUntilMs = Math.max(nowMs + 1000L, calendar.getTimeInMillis());
+            calendar.setTimeInMillis((long) date * 1000L);
+            calendar.set(Calendar.HOUR_OF_DAY, 0);
+            calendar.set(Calendar.MINUTE, 0);
+            calendar.set(Calendar.SECOND, 0);
+            calendar.set(Calendar.MILLISECOND, 0);
+            customDateDayStart = (int) (calendar.getTimeInMillis() / 1000L);
+            calendar.add(Calendar.DAY_OF_YEAR, 1);
+            customDateDayEnd = (int) (calendar.getTimeInMillis() / 1000L);
         }
         customDate = date;
+        customDateScheduled = scheduled;
         if (customText != null && TextUtils.equals(newText, customText)) {
             return;
         }
@@ -607,9 +644,11 @@ public class ChatActionCell extends BaseCell implements DownloadController.FileD
     }
 
     private void updateTextInternal(boolean inLayout) {
+        boolean builtLayout = false;
         if (getMeasuredWidth() != 0) {
             createLayout(customText, getMeasuredWidth());
             invalidate();
+            builtLayout = true;
         }
         if (!wasLayout) {
             if (inLayout) {
@@ -617,7 +656,7 @@ public class ChatActionCell extends BaseCell implements DownloadController.FileD
             } else {
                 requestLayout();
             }
-        } else {
+        } else if (currentMessageObject != null || !builtLayout) {
             buildLayout();
         }
     }
