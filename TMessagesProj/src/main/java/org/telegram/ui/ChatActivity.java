@@ -3531,6 +3531,15 @@ public class ChatActivity extends BaseFragment implements
             quickShareAlert.dismissInternal();
         }
         discardQuickShareCells();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && scrollableViewNoiseSuppressor != null) {
+            scrollableViewNoiseSuppressor.destroy();
+        }
+        if (glassBackgroundSourceRenderNode != null) {
+            glassBackgroundSourceRenderNode.destroy();
+        }
+        if (glassBackgroundSourceFrostedRenderNode != null) {
+            glassBackgroundSourceFrostedRenderNode.destroy();
+        }
         super.onFragmentDestroy();
         AndroidUtilities.cancelRunOnUIThread(updateVideoPreviewsRunnable);
         // the comments load may still be in flight, its observer holds this fragment
@@ -6391,6 +6400,15 @@ public class ChatActivity extends BaseFragment implements
                         cell.drawInternal(canvas);
                         canvas.restore();
                         result = cell.transitionParams.animateChange;
+                    } else if (contentView != null && contentView.capturingBlurList && !(child instanceof ViewGroup) && child.getLayerType() == View.LAYER_TYPE_NONE) {
+                        if (cell != null && clipToGroupBounds) {
+                            cell.clipToGroupBounds = true;
+                            Blur3Utils.drawLeafViewDirectly(canvas, child, getClipChildren());
+                            cell.clipToGroupBounds = false;
+                        } else {
+                            Blur3Utils.drawLeafViewDirectly(canvas, child, getClipChildren());
+                        }
+                        result = false;
                     } else if (cell != null && clipToGroupBounds) {
                         cell.clipToGroupBounds = true;
                         result = super.drawChild(canvas, child, drawingTime);
@@ -19056,6 +19074,7 @@ public class ChatActivity extends BaseFragment implements
 
         Paint backgroundPaint;
         int backgroundColor;
+        private boolean capturingBlurList;
 
         private void drawListImpl(Canvas blurCanvas, RectF position) {
             final long drawingTime = SystemClock.uptimeMillis();
@@ -19064,30 +19083,35 @@ public class ChatActivity extends BaseFragment implements
             if (chatListView.hasActiveEdgeEffects() && chatListView.getOverScrollMode() != View.OVER_SCROLL_NEVER) {
                 chatListView.capture(blurCanvas, position);
             } else {
-                chatListView.drawChatBackgroundElements(blurCanvas, position);
-                for (int i = 0; i < chatListView.getChildCount(); i++) {
-                    final View child = chatListView.getChildAt(i);
-                    if (quickRejectChild(child, position)) {
-                        continue;
-                    }
-
-                    if (child instanceof ChatMessageCell) {
-                        blurCanvas.save();
-                        blurCanvas.translate(child.getX(), child.getY());
-                        ChatMessageCell cell = (ChatMessageCell) child;
-                        if (cell.drawBackgroundInParent()) {
-                            blurCanvas.save();
-                            blurCanvas.translate(0, cell.starsPriceTopPadding);
-                            cell.drawBackgroundInternal(blurCanvas, true);
-                            blurCanvas.restore();
+                capturingBlurList = true;
+                try {
+                    chatListView.drawChatBackgroundElements(blurCanvas, position);
+                    for (int i = 0; i < chatListView.getChildCount(); i++) {
+                        final View child = chatListView.getChildAt(i);
+                        if (quickRejectChild(child, position)) {
+                            continue;
                         }
-                        blurCanvas.restore();
-                        chatListView.drawChild(blurCanvas, child, drawingTime);
-                    } else {
-                        chatListView.drawChild(blurCanvas, child, drawingTime);
+
+                        if (child instanceof ChatMessageCell) {
+                            blurCanvas.save();
+                            blurCanvas.translate(child.getX(), child.getY());
+                            ChatMessageCell cell = (ChatMessageCell) child;
+                            if (cell.drawBackgroundInParent()) {
+                                blurCanvas.save();
+                                blurCanvas.translate(0, cell.starsPriceTopPadding);
+                                cell.drawBackgroundInternal(blurCanvas, true);
+                                blurCanvas.restore();
+                            }
+                            blurCanvas.restore();
+                            chatListView.drawChild(blurCanvas, child, drawingTime);
+                        } else {
+                            chatListView.drawChild(blurCanvas, child, drawingTime);
+                        }
                     }
+                    chatListView.drawChatForegroundElements(blurCanvas, position);
+                } finally {
+                    capturingBlurList = false;
                 }
-                chatListView.drawChatForegroundElements(blurCanvas, position);
             }
         }
 

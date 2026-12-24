@@ -2016,6 +2016,18 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
 
         @Override
+        protected void captureChild(Canvas canvas, View child, long drawingTime) {
+            if (drawMovingViewsOverlayed() && child instanceof DialogCell && ((DialogCell) child).isMoving()) {
+                return;
+            }
+            if (!(child instanceof ViewGroup) && child.getLayerType() == View.LAYER_TYPE_NONE) {
+                Blur3Utils.drawLeafViewDirectly(canvas, child, getClipChildren());
+            } else {
+                super.captureChild(canvas, child, drawingTime);
+            }
+        }
+
+        @Override
         protected void onDetachedFromWindow() {
             super.onDetachedFromWindow();
         }
@@ -2981,6 +2993,15 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     public void onFragmentDestroy() {
         AndroidUtilities.cancelRunOnUIThread(resortAfterTopicsLoaded);
         endListViews();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && scrollableViewNoiseSuppressor != null) {
+            scrollableViewNoiseSuppressor.destroy();
+        }
+        if (iBlur3SourceGlass != null) {
+            iBlur3SourceGlass.destroy();
+        }
+        if (iBlur3SourceGlassFrosted != null) {
+            iBlur3SourceGlassFrosted.destroy();
+        }
         super.onFragmentDestroy();
         if (observersGroup != null) {
             observersGroup.removeAllObservers();
@@ -5599,6 +5620,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         checkUi_searchFieldStyle();
 
         glassEngine.setGlassInvalidationListener(this::invalidateBlurCaptures);
+        glassEngine.setScrollCapturePacing(4, 16L);
+        if (scrollableViewNoiseSuppressor != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            glassEngine.addNoiseSuppressor(scrollableViewNoiseSuppressor);
+        }
 
         ViewCompat.setOnApplyWindowInsetsListener(fragmentView, this::onApplyWindowInsets);
         return fragmentView;

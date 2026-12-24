@@ -123,6 +123,10 @@ public class GlassEngine {
     public void setRoot(View root) {
         if (rootView != root) {
             if (rootView != null) {
+                if (scrollIdleFlushPosted) {
+                    scrollIdleFlushPosted = false;
+                    rootView.removeCallbacks(scrollIdleFlushRunnable);
+                }
                 ViewOnPostDrawListener.removeListener(rootView, onPostDrawListener);
             }
             if (root != null) {
@@ -344,6 +348,15 @@ public class GlassEngine {
     private long lastScrollCaptureUptimeMs;
     private boolean scrollCaptureDeferred;
     private boolean scrollIdleFlushRequested;
+    private boolean scrollIdleFlushPosted;
+    private final Runnable scrollIdleFlushRunnable = () -> {
+        scrollIdleFlushPosted = false;
+        if (scrollCaptureDeferred && rootView != null && rootView.isShown()) {
+            scrollIdleFlushRequested = true;
+            scrollGenerationId++;
+            rootView.invalidate();
+        }
+    };
 
     /**
      * Paces scroll-only glass recaptures by physical pixel displacement and wall-clock interval so
@@ -472,6 +485,10 @@ public class GlassEngine {
                 || (now - lastScrollCaptureUptimeMs) >= scrollCaptureMinIntervalMs;
             if (!movedEnough || !intervalElapsed) {
                 scrollCaptureDeferred = true;
+                if (!scrollIdleFlushPosted && rootView != null) {
+                    scrollIdleFlushPosted = true;
+                    rootView.postDelayed(scrollIdleFlushRunnable, Math.max(16L, scrollCaptureMinIntervalMs) + 8L);
+                }
                 flags = 0;
             }
         }
@@ -483,6 +500,10 @@ public class GlassEngine {
                 lastScrollCaptureUptimeMs = SystemClock.uptimeMillis();
                 scrollCaptureDeferred = false;
                 scrollIdleFlushRequested = false;
+                if (scrollIdleFlushPosted && rootView != null) {
+                    scrollIdleFlushPosted = false;
+                    rootView.removeCallbacks(scrollIdleFlushRunnable);
+                }
                 Trace.beginSection("G.Listeners");
                 if (glassInvalidationListener != null) {
                     glassInvalidationListener.onGlassInvalidated(flags);
@@ -730,6 +751,27 @@ public class GlassEngine {
     public static GlassSettings getCurrentGlassSettings() {
         checkGlassSettings();
         return glassSettings;
+    }
+
+    public void destroy() {
+        setRoot(null);
+        glassInvalidationListener = null;
+        captureSignatureWriter = null;
+        for (int a = 0, N = viewPositionStates.size(); a < N; a++) {
+            viewPositionStates.get(a).drawable.destroy();
+        }
+        viewPositionStates.clear();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            for (int a = 0, N = downscaleScrollableNoiseSuppressors.size(); a < N; a++) {
+                downscaleScrollableNoiseSuppressors.get(a).destroy();
+            }
+        }
+        downscaleScrollableNoiseSuppressors.clear();
+        recyclerListViews.clear();
+        themedSourceColorStates.clear();
+        allVisibleDrawablesWithDisplayListPositions.clear();
+        allVisibleDrawablesWithDisplayListPositionsMerged.clear();
+        output.clear();
     }
 
     /** Changes with the glass settings (LiteMode reports its changes here): a cheap check for drawables drawn by hand. */

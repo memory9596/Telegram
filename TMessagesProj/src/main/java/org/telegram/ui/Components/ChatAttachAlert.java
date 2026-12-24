@@ -7982,6 +7982,16 @@ public class ChatAttachAlert extends AttachSheetDialog implements NotificationCe
         if (mentionContainer != null && mentionContainer.getAdapter() != null) {
             mentionContainer.getAdapter().onDestroy();
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && glassCaptureSourceCanvas != null) {
+            glassCaptureSourceCanvas.destroy();
+        }
+        if (iBlur3SourceGlass != null) {
+            iBlur3SourceGlass.destroy();
+        }
+        if (iBlur3SourceGlassFrosted != null) {
+            iBlur3SourceGlassFrosted.destroy();
+        }
+        glassEngine.destroy();
     }
 
     @Override

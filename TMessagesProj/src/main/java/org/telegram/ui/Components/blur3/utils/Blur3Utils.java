@@ -133,6 +133,52 @@ public class Blur3Utils {
         }
     }
 
+    /**
+     * Draws a leaf view's own commands directly into a capture canvas without calling {@code ViewGroup.drawChild},
+     * avoiding embedding a live reference to the view's hardware {@code RenderNode} inside offscreen blur/glass
+     * layers (which would otherwise propagate scroll/animation damage into HWUI's {@code LayerUpdateQueue} every frame).
+     */
+    public static void drawLeafViewDirectly(@NonNull Canvas canvas, @NonNull View child, boolean clipToBounds) {
+        if (child.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        final float alpha = child.getAlpha();
+        if (alpha <= 0f) {
+            return;
+        }
+        final int width = child.getWidth();
+        final int height = child.getHeight();
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        final int saveCount = canvas.save();
+        try {
+            canvas.translate(child.getLeft(), child.getTop());
+            final Matrix matrix = child.getMatrix();
+            if (!matrix.isIdentity()) {
+                canvas.concat(matrix);
+            }
+            final int scrollX = child.getScrollX();
+            final int scrollY = child.getScrollY();
+            if (scrollX != 0 || scrollY != 0) {
+                canvas.translate(-scrollX, -scrollY);
+            }
+            if (clipToBounds) {
+                canvas.clipRect(scrollX, scrollY, scrollX + width, scrollY + height);
+            }
+            final Rect clipBounds = child.getClipBounds();
+            if (clipBounds != null) {
+                canvas.clipRect(clipBounds);
+            }
+            if (alpha < 1f) {
+                canvas.saveLayerAlpha(scrollX, scrollY, scrollX + width, scrollY + height, Math.round(alpha * 255f));
+            }
+            child.draw(canvas);
+        } finally {
+            canvas.restoreToCount(saveCount);
+        }
+    }
+
     public static Drawable wrapCenteredDrawable(Drawable drawable, int w, int h) {
         return new Drawable() {
             @Override

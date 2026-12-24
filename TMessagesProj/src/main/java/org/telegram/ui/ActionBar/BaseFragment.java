@@ -670,6 +670,12 @@ public abstract class BaseFragment {
                 sheetsStack.remove(i);
             }
         }
+
+        if (simpleGlass != null) {
+            simpleGlass.destroy();
+            simpleGlass = null;
+        }
+        glassEngine.destroy();
     }
 
     public boolean needDelayOpenAnimation() {

@@ -138,7 +138,16 @@ public class ProfileGooeyView extends FrameLayout {
             return;
         }
         this.enabled = enabled;
+        if (!enabled) {
+            impl.release();
+        }
         invalidate();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        impl.release();
     }
 
     @Override
@@ -294,6 +303,7 @@ public class ProfileGooeyView extends FrameLayout {
         private final RectF temp = new RectF();
 
         private final Paint blackNodePaint = new Paint();
+        private boolean effectsReleased;
 
         private GPUImpl(float factorMult) {
             this.factorMult = factorMult;
@@ -304,6 +314,7 @@ public class ProfileGooeyView extends FrameLayout {
 
         @Override
         public void setIntensity(float intensity) {
+            effectsReleased = false;
             effectNode.setRenderEffect(RenderEffect.createBlurEffect(intensity, intensity, Shader.TileMode.CLAMP));
             effectNotchNode.setRenderEffect(RenderEffect.createBlurEffect(intensity, intensity, Shader.TileMode.CLAMP));
             filter.setColorFilter(new ColorMatrixColorFilter(new float[] {
@@ -323,12 +334,28 @@ public class ProfileGooeyView extends FrameLayout {
             blurNode.setRenderEffect(RenderEffect.createBlurEffect(blurIntensity * intensity / factorMult, blurIntensity * intensity / factorMult, Shader.TileMode.DECAL));
         }
 
+        @Override
+        public void release() {
+            effectsReleased = true;
+            node.discardDisplayList();
+            effectNotchNode.setRenderEffect(null);
+            effectNotchNode.discardDisplayList();
+            effectNode.setRenderEffect(null);
+            effectNode.discardDisplayList();
+            blurNode.setRenderEffect(null);
+            blurNode.discardDisplayList();
+        }
+
         private final RectF wholeOptimized = new RectF();
 
         @Override
         public void draw(Drawer drawer, @NonNull Canvas canvas) {
             if (!canvas.isHardwareAccelerated()) {
                 return;
+            }
+            if (effectsReleased) {
+                setIntensity(intensity);
+                setBlurIntensity(blurIntensity);
             }
             Canvas c;
 
@@ -514,6 +541,7 @@ public class ProfileGooeyView extends FrameLayout {
         default void setIntensity(float intensity) {}
         default void setBlurIntensity(float intensity) {}
         default void onSizeChanged(int w, int h) {}
+        default void release() {}
         void draw(Drawer drawer, Canvas canvas);
     }
 

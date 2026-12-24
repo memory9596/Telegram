@@ -66,6 +66,7 @@ public class BaseFragmentSimpleGlass {
     public BaseFragmentSimpleGlass(GlassEngine engine, GlassEngine.ThemedColorDelegate themedColor) {
         glassEngine = engine;
         glassEngine.setGlassInvalidationListener(this::invalidate);
+        glassEngine.setScrollCapturePacing(4, 16L);
 
         glassBackgroundSourceColor = new GlassSourceColor();
         glassBackgroundSourceColor.setColor(themedColor.getThemedColor());
@@ -320,6 +321,22 @@ public class BaseFragmentSimpleGlass {
         if (onCaptured != null) {
             onCaptured.run();
         }
+    }
+
+    public void destroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && glassCaptureSourceCanvas != null) {
+            glassCaptureSourceCanvas.destroy();
+        }
+        if (glassSource != null) {
+            glassSource.destroy();
+        }
+        if (frostedGlassSource != null) {
+            frostedGlassSource.destroy();
+        }
+        capture = null;
+        contentView = null;
+        clipView = null;
+        onCaptured = null;
     }
 
     /** The vertical gap between the glass pills of a simple screen: the header's buttons, the tabs, a player. */

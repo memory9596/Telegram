@@ -17,6 +17,9 @@ public abstract class GlassDrawable extends Drawable {
 
     public abstract boolean shouldHaveDisplayList();
 
+    public void destroy() {
+    }
+
     public void getBoundsWithPaddingInset(@NonNull Rect rect) {
         rect.set(getBounds());
     }
