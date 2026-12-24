@@ -5,6 +5,7 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
+import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -33,6 +34,7 @@ import android.text.style.CharacterStyle;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -47,7 +49,9 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.MessageObject;
+import org.telegram.utils.pip.PipCoordinator;
 import org.telegram.messenger.R;
 import org.telegram.messenger.RichMessageLayout;
 import org.telegram.messenger.UserConfig;
@@ -347,24 +351,171 @@ public class ScrimOptions extends Dialog {
     }
 
     public static void makeGlobalBlurBitmaps(Utilities.Callback2<Bitmap, Bitmap> bitmaps) {
+        final boolean isDark = Theme.isCurrentThemeDark();
         AndroidUtilities.makeGlobalBlurBitmap(bitmap -> {
-            final ColorMatrix colorMatrixBg = new ColorMatrix();
-            AndroidUtilities.adjustSaturationColorMatrix(colorMatrixBg, Theme.isCurrentThemeDark() ? .04f : +.25f);
-            AndroidUtilities.adjustBrightnessColorMatrix(colorMatrixBg, Theme.isCurrentThemeDark() ? -.04f : -.07f);
-            final Bitmap bitmapBg = AndroidUtilities.applyColorMatrix(bitmap, colorMatrixBg);
-            bitmapBg.setHasAlpha(false);
-
-            final ColorMatrix colorMatrixOptions = new ColorMatrix();
-            colorMatrixOptions.setSaturation(Theme.isCurrentThemeDark() ? 2 : 3);
-            if (!Theme.isCurrentThemeDark()) {
-                AndroidUtilities.adjustBrightnessColorMatrix(colorMatrixOptions, Theme.isCurrentThemeDark() ? -.2f : -.07f);
+            if (bitmap == null) {
+                bitmaps.run(null, null);
+                return;
             }
-            final Bitmap bitmapOptions = AndroidUtilities.applyColorMatrix(bitmap, colorMatrixOptions);
-            bitmapOptions.setHasAlpha(false);
+            final Bitmap bitmapBg = createBgBitmap(bitmap, isDark);
+            final Bitmap bitmapOptions = createOptionsBitmap(bitmap, isDark);
 
             bitmap.recycle();
             bitmaps.run(bitmapBg, bitmapOptions);
         }, 15);
+    }
+
+    public static void makeGlobalBlurBitmapsAsync(@Nullable Activity activity, Utilities.Callback2<Bitmap, Bitmap> bitmaps) {
+        final boolean isDark = Theme.isCurrentThemeDark();
+        if (!tryPixelCopyWindowBitmap(activity, 15, bitmap -> {
+            if (bitmap == null) {
+                makeGlobalBlurBitmaps(bitmaps);
+                return;
+            }
+            Utilities.globalQueue.postRunnable(() -> {
+                Bitmap bitmapBg = null;
+                Bitmap bitmapOptions = null;
+                try {
+                    Utilities.stackBlurBitmap(bitmap, Math.max(15, Math.max(bitmap.getWidth(), bitmap.getHeight()) / 180));
+                    bitmapBg = createBgBitmap(bitmap, isDark);
+                    bitmapOptions = createOptionsBitmap(bitmap, isDark);
+                } catch (Throwable ignore) {
+                } finally {
+                    bitmap.recycle();
+                }
+                final Bitmap finalBg = bitmapBg;
+                final Bitmap finalOptions = bitmapOptions;
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (finalBg == null || finalOptions == null) {
+                        if (finalBg != null) finalBg.recycle();
+                        if (finalOptions != null) finalOptions.recycle();
+                        makeGlobalBlurBitmaps(bitmaps);
+                    } else {
+                        bitmaps.run(finalBg, finalOptions);
+                    }
+                });
+            });
+        })) {
+            makeGlobalBlurBitmaps(bitmaps);
+        }
+    }
+
+    public static void makeGlobalBlurBitmapForOptions(Utilities.Callback<Bitmap> onBitmapDone) {
+        final boolean isDark = Theme.isCurrentThemeDark();
+        AndroidUtilities.makeGlobalBlurBitmap(bitmap -> {
+            if (bitmap == null) {
+                onBitmapDone.run(null);
+                return;
+            }
+            final Bitmap bitmapOptions = createOptionsBitmap(bitmap, isDark);
+            bitmap.recycle();
+            onBitmapDone.run(bitmapOptions);
+        }, 15);
+    }
+
+    public static void makeGlobalBlurBitmapForOptions(@Nullable Activity activity, Utilities.Callback<Bitmap> onBitmapDone) {
+        final boolean isDark = Theme.isCurrentThemeDark();
+        if (!tryPixelCopyWindowBitmap(activity, 15, bitmap -> {
+            if (bitmap == null) {
+                makeGlobalBlurBitmapForOptions(onBitmapDone);
+                return;
+            }
+            Utilities.globalQueue.postRunnable(() -> {
+                Bitmap bitmapOptions = null;
+                try {
+                    Utilities.stackBlurBitmap(bitmap, Math.max(15, Math.max(bitmap.getWidth(), bitmap.getHeight()) / 180));
+                    bitmapOptions = createOptionsBitmap(bitmap, isDark);
+                } catch (Throwable ignore) {
+                } finally {
+                    bitmap.recycle();
+                }
+                final Bitmap finalOptions = bitmapOptions;
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (finalOptions == null) {
+                        makeGlobalBlurBitmapForOptions(onBitmapDone);
+                    } else {
+                        onBitmapDone.run(finalOptions);
+                    }
+                });
+            });
+        })) {
+            makeGlobalBlurBitmapForOptions(onBitmapDone);
+        }
+    }
+
+    private static boolean tryPixelCopyWindowBitmap(@Nullable Activity activity, float downscale, Utilities.Callback<Bitmap> onCopied) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || activity == null || activity.isFinishing() || ApplicationLoader.applicationHandler == null) {
+            return false;
+        }
+        final Window window = activity.getWindow();
+        final View decorView = window != null ? window.peekDecorView() : null;
+        if (decorView == null || !decorView.isAttachedToWindow() || !decorView.isHardwareAccelerated()) {
+            return false;
+        }
+        final int decorW = decorView.getWidth();
+        final int decorH = decorView.getHeight();
+        if (decorW <= 0 || decorH <= 0) {
+            return false;
+        }
+        final java.util.List<View> globalViews = AndroidUtilities.allGlobalViews();
+        if (globalViews != null) {
+            int nonFloatingCount = 0;
+            for (int i = 0; i < globalViews.size(); ++i) {
+                final View v = globalViews.get(i);
+                if (v != null && !PipCoordinator.isFloatingWindow(v)) {
+                    nonFloatingCount++;
+                    if (nonFloatingCount > 1 || v != decorView) {
+                        return false;
+                    }
+                }
+            }
+        }
+        final int w = Math.max(1, (int) (decorW / downscale));
+        final int h = Math.max(1, (int) (decorH / downscale));
+        final Bitmap bitmap;
+        try {
+            bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        } catch (Throwable ignore) {
+            return false;
+        }
+        try {
+            PixelCopy.request(window, bitmap, result -> {
+                if (result == PixelCopy.SUCCESS) {
+                    onCopied.run(bitmap);
+                } else {
+                    bitmap.recycle();
+                    onCopied.run(null);
+                }
+            }, ApplicationLoader.applicationHandler);
+            return true;
+        } catch (Throwable ignore) {
+            bitmap.recycle();
+            return false;
+        }
+    }
+
+    private static Bitmap createBgBitmap(Bitmap bitmap, boolean isDark) {
+        final ColorMatrix colorMatrixBg = new ColorMatrix();
+        AndroidUtilities.adjustSaturationColorMatrix(colorMatrixBg, isDark ? .04f : +.25f);
+        AndroidUtilities.adjustBrightnessColorMatrix(colorMatrixBg, isDark ? -.04f : -.07f);
+        final Bitmap bitmapBg = AndroidUtilities.applyColorMatrix(bitmap, colorMatrixBg);
+        bitmapBg.setHasAlpha(false);
+        return bitmapBg;
+    }
+
+    private static Bitmap createOptionsBitmap(Bitmap bitmap) {
+        return createOptionsBitmap(bitmap, Theme.isCurrentThemeDark());
+    }
+
+    private static Bitmap createOptionsBitmap(Bitmap bitmap, boolean isDark) {
+        final ColorMatrix colorMatrixOptions = new ColorMatrix();
+        colorMatrixOptions.setSaturation(isDark ? 2 : 3);
+        if (!isDark) {
+            AndroidUtilities.adjustBrightnessColorMatrix(colorMatrixOptions, -.07f);
+        }
+        final Bitmap bitmapOptions = AndroidUtilities.applyColorMatrix(bitmap, colorMatrixOptions);
+        bitmapOptions.setHasAlpha(false);
+        return bitmapOptions;
     }
 
     public static void makeGlobalBlurBitmaps(View cutToContainer, Utilities.Callback2<Bitmap, Bitmap> bitmaps) {

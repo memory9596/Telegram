@@ -211,37 +211,50 @@ public class ActionBarPopupWindow extends PopupWindow {
                         int fixWidth = 0;
                         gapStartY = -1000000;
                         gapEndY = -1000000;
-                        ArrayList<View> viewsToFix = null;
+                        boolean hasTaggedChild = false;
                         for (int a = 0, N = getChildCount(); a < N; a++) {
                             View view = getChildAt(a);
                             if (view.getVisibility() == GONE) {
                                 continue;
                             }
-                            Object tag = view.getTag(R.id.width_tag);
-                            Object tag2 = view.getTag(R.id.object_tag);
-                            Object fitToWidth = view.getTag(R.id.fit_width_tag);
-                            if (tag != null) {
-                                view.getLayoutParams().width = LayoutHelper.WRAP_CONTENT;
+                            if (view.getTag(R.id.width_tag) != null || view.getTag(R.id.object_tag) != null || view.getTag(R.id.fit_width_tag) != null) {
+                                hasTaggedChild = true;
+                                break;
                             }
-                            measureChildWithMargins(view, widthMeasureSpec, 0, heightMeasureSpec, 0);
-                            if (fitToWidth != null) {
-
-                            } else if (!(tag instanceof Integer) && tag2 == null) {
-                                maxWidth = Math.max(maxWidth, view.getMeasuredWidth());
-                                continue;
-                            } else if (tag instanceof Integer) {
-                                fixWidth = Math.max((Integer) tag, view.getMeasuredWidth());
-                                gapStartY = view.getMeasuredHeight();
-                                gapEndY = gapStartY + dp(6);
-                            }
-                            if (viewsToFix == null) {
-                                viewsToFix = new ArrayList<>();
-                            }
-                            viewsToFix.add(view);
                         }
-                        if (viewsToFix != null) {
-                            for (int a = 0, N = viewsToFix.size(); a < N; a++) {
-                                viewsToFix.get(a).getLayoutParams().width = Math.max(maxWidth, fixWidth);
+                        if (hasTaggedChild) {
+                            ArrayList<View> viewsToFix = null;
+                            for (int a = 0, N = getChildCount(); a < N; a++) {
+                                View view = getChildAt(a);
+                                if (view.getVisibility() == GONE) {
+                                    continue;
+                                }
+                                Object tag = view.getTag(R.id.width_tag);
+                                Object tag2 = view.getTag(R.id.object_tag);
+                                Object fitToWidth = view.getTag(R.id.fit_width_tag);
+                                if (tag != null) {
+                                    view.getLayoutParams().width = LayoutHelper.WRAP_CONTENT;
+                                }
+                                measureChildWithMargins(view, widthMeasureSpec, 0, heightMeasureSpec, 0);
+                                if (fitToWidth != null) {
+
+                                } else if (!(tag instanceof Integer) && tag2 == null) {
+                                    maxWidth = Math.max(maxWidth, view.getMeasuredWidth());
+                                    continue;
+                                } else if (tag instanceof Integer) {
+                                    fixWidth = Math.max((Integer) tag, view.getMeasuredWidth());
+                                    gapStartY = view.getMeasuredHeight();
+                                    gapEndY = gapStartY + dp(6);
+                                }
+                                if (viewsToFix == null) {
+                                    viewsToFix = new ArrayList<>();
+                                }
+                                viewsToFix.add(view);
+                            }
+                            if (viewsToFix != null) {
+                                for (int a = 0, N = viewsToFix.size(); a < N; a++) {
+                                    viewsToFix.get(a).getLayoutParams().width = Math.max(maxWidth, fixWidth);
+                                }
                             }
                         }
                     }
@@ -277,7 +290,10 @@ public class ActionBarPopupWindow extends PopupWindow {
         }
 
         public void setFitItems(boolean value) {
-            fitItems = value;
+            if (fitItems != value) {
+                fitItems = value;
+                layoutMeasureDirty = true;
+            }
         }
 
         public void setShownFromBottom(boolean value) {
@@ -481,16 +497,6 @@ public class ActionBarPopupWindow extends PopupWindow {
                     if (a == 1 && start < -dp(16)) {
                         break;
                     }
-                    int saveCount = canvas.getSaveCount();
-                    boolean applyAlpha = true;
-                    if (hasGap && backAlpha != 255) {
-                        canvas.saveLayerAlpha(0, bgPaddings.top, getMeasuredWidth(), getMeasuredHeight(), backAlpha, Canvas.ALL_SAVE_FLAG);
-                        applyAlpha = false;
-                    }  else if (gapStartY != -1000000) {
-                        canvas.save();
-                        canvas.clipRect(0, bgPaddings.top, getMeasuredWidth(), getMeasuredHeight());
-                    }
-                    backgroundDrawable.setAlpha(applyAlpha ? backAlpha : 255);
                     boolean pinSwipeBackScrim = swipeBackLayout != null && swipeBackLayout.isCurrentForegroundPinningScrim();
                     if (shownFromBottom && !pinSwipeBackScrim) {
                         final int height = getMeasuredHeight();
@@ -506,9 +512,6 @@ public class ActionBarPopupWindow extends PopupWindow {
                                 }
                             } else {
                                 if (h < end) {
-                                    if (gapStartY != -1000000) {
-                                        canvas.restore();
-                                    }
                                     continue;
                                 }
                                 if (swipeBackLayout != null && swipeBackLayout.stickToRight) {
@@ -533,6 +536,24 @@ public class ActionBarPopupWindow extends PopupWindow {
                         AndroidUtilities.lerp(rect, AndroidUtilities.rectTmp2, reactionsEnterProgress, AndroidUtilities.rectTmp2);
                     }
                     AndroidUtilities.rectTmp2.offset(0, (int) backOffsetY);
+
+                    int saveCount = canvas.getSaveCount();
+                    boolean applyAlpha = true;
+                    if (hasGap && backAlpha != 255) {
+                        int layerL = Math.max(0, AndroidUtilities.rectTmp2.left);
+                        int layerT = Math.max(bgPaddings.top, AndroidUtilities.rectTmp2.top);
+                        int layerR = Math.min(getMeasuredWidth(), AndroidUtilities.rectTmp2.right);
+                        int layerB = Math.min(getMeasuredHeight(), AndroidUtilities.rectTmp2.bottom);
+                        if (layerR <= layerL || layerB <= layerT) {
+                            continue;
+                        }
+                        canvas.saveLayerAlpha(layerL, layerT, layerR, layerB, backAlpha, Canvas.ALL_SAVE_FLAG);
+                        applyAlpha = false;
+                    } else if (gapStartY != -1000000) {
+                        canvas.save();
+                        canvas.clipRect(0, bgPaddings.top, getMeasuredWidth(), getMeasuredHeight());
+                    }
+                    backgroundDrawable.setAlpha(applyAlpha ? backAlpha : 255);
                     backgroundDrawable.setBounds(AndroidUtilities.rectTmp2);
                     backgroundDrawable.draw(canvas);
                     if (clipChildren) {
@@ -715,9 +736,43 @@ public class ActionBarPopupWindow extends PopupWindow {
             getSwipeBack().setForegroundColor(color);
         }
 
+        private boolean layoutMeasureDirty = true;
+        private boolean hasLastNaturalMeasure;
+        private int lastNaturalMeasureHeightSpec;
+        private int lastNaturalMeasuredWidth;
+        private int lastNaturalMeasuredHeight;
+
+        @Override
+        public void requestLayout() {
+            layoutMeasureDirty = true;
+            super.requestLayout();
+        }
+
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            final int widthMode = MeasureSpec.getMode(widthMeasureSpec);
+            final int widthSize = MeasureSpec.getSize(widthMeasureSpec);
+            if (!layoutMeasureDirty && hasLastNaturalMeasure
+                    && heightMeasureSpec == lastNaturalMeasureHeightSpec
+                    && (widthMode == MeasureSpec.UNSPECIFIED
+                        || (widthMode == MeasureSpec.AT_MOST && widthSize >= lastNaturalMeasuredWidth))) {
+                setMeasuredDimension(lastNaturalMeasuredWidth, lastNaturalMeasuredHeight);
+                if (swipeBackLayout != null) {
+                    swipeBackLayout.invalidateTransforms(!startAnimationPending);
+                }
+                return;
+            }
             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            layoutMeasureDirty = false;
+            if (widthMode == MeasureSpec.UNSPECIFIED
+                    || (widthMode == MeasureSpec.AT_MOST && getMeasuredWidth() < widthSize)) {
+                hasLastNaturalMeasure = true;
+                lastNaturalMeasureHeightSpec = heightMeasureSpec;
+                lastNaturalMeasuredWidth = getMeasuredWidth();
+                lastNaturalMeasuredHeight = getMeasuredHeight();
+            } else {
+                hasLastNaturalMeasure = false;
+            }
             if (swipeBackLayout != null) {
                 swipeBackLayout.invalidateTransforms(!startAnimationPending);
             }
