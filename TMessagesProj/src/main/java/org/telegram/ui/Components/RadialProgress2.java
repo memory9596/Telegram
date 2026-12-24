@@ -67,6 +67,23 @@ public class RadialProgress2 {
 
     private Bitmap miniDrawBitmap;
     private Canvas miniDrawCanvas;
+    private boolean miniDrawCacheValid;
+    private int cachedMiniCenterX;
+    private int cachedMiniCenterY;
+    private int cachedMiniCircleRadius;
+    private int cachedMiniIconSize;
+    private int cachedMiniCircleColor;
+    private int cachedMiniCircleAlpha;
+    private int cachedMiniIcon;
+    private int cachedMiniIconColor;
+    private int cachedMiniOffset;
+    private int cachedMiniSize;
+    private boolean cachedMiniDrawCircle;
+    private boolean cachedMiniCrossfade;
+    private float cachedMiniCheckProgress;
+    private float cachedMiniAlpha;
+    private float cachedMiniIconScale;
+    private float cachedMiniOverrideAlpha;
 
     private float overrideAlpha = 1.0f;
     private Theme.ResourcesProvider resourcesProvider;
@@ -299,6 +316,7 @@ public class RadialProgress2 {
             try {
                 miniDrawBitmap = Bitmap.createBitmap(AndroidUtilities.dp(48), AndroidUtilities.dp(48), Bitmap.Config.ARGB_8888);
                 miniDrawCanvas = new Canvas(miniDrawBitmap);
+                miniDrawCacheValid = false;
             } catch (Throwable ignore) {
 
             }
@@ -413,9 +431,8 @@ public class RadialProgress2 {
                 circlePaint.setColor(circleColor);
             }
         }
-        if ((drawMiniIcon || circleCrossfadeColorKey >= 0) && miniDrawCanvas != null) {
-            miniDrawBitmap.eraseColor(0);
-        }
+        final boolean drawMiniSection = drawMiniIcon || circleCrossfadeColorKey >= 0;
+        final boolean useMiniBitmap = drawMiniSection && miniDrawCanvas != null;
 
         int originalAlpha = circlePaint.getAlpha();
         circlePaint.setAlpha((int) (originalAlpha * wholeAlpha * overrideAlpha * overrideCircleAlpha));
@@ -426,7 +443,7 @@ public class RadialProgress2 {
         float scale = 1f;
         int centerX;
         int centerY;
-        if ((drawMiniIcon || circleCrossfadeColorKey >= 0) && miniDrawCanvas != null) {
+        if (useMiniBitmap) {
             centerX = (int) Math.ceil(progressRect.width() / 2);
             centerY = (int) Math.ceil(progressRect.height() / 2);
         } else {
@@ -458,93 +475,151 @@ public class RadialProgress2 {
             overlayImageView.setImageCoords(centerX - circleRadius, centerY - circleRadius, circleRadius * 2, circleRadius * 2);
         }
 
-        int restore = Integer.MIN_VALUE;
-        if (miniDrawCanvas != null && circleCrossfadeColorKey >= 0 && circleCheckProgress != 1.0f) {
-            restore = miniDrawCanvas.save();
-            float scaleMini = 1.0f - 0.1f * (1.0f - circleCheckProgress);
-            miniDrawCanvas.scale(scaleMini, scaleMini, centerX, centerY);
-        }
-        if (drawCircle && drawBackground) {
-            if ((drawMiniIcon || circleCrossfadeColorKey >= 0) && miniDrawCanvas != null) {
-                miniDrawCanvas.drawCircle(centerX, centerY, circleRadius, circlePaint);
-            } else {
-                if (currentIcon != MediaActionDrawable.ICON_NONE || wholeAlpha != 0) {
-                    if (backgroundStroke != 0) {
-                        canvas.drawCircle(centerX, centerY, (circleRadius - AndroidUtilities.dp(3.5f)), circlePaint);
-                    } else {
-                        canvas.drawCircle(centerX, centerY, circleRadius, circlePaint);
-                    }
-                }
-            }
-        }
-        if (overlayImageView.hasBitmapImage()) {
-            overlayImageView.setAlpha(wholeAlpha * overrideAlpha * overlayImageAlpha);
-
-            if ((drawMiniIcon || circleCrossfadeColorKey >= 0) && miniDrawCanvas != null) {
-                overlayImageView.draw(miniDrawCanvas);
-                miniDrawCanvas.drawCircle(centerX, centerY, circleRadius, overlayPaint);
-            } else {
-                overlayImageView.draw(canvas);
-                canvas.drawCircle(centerX, centerY, circleRadius, overlayPaint);
-            }
-        }
         int iconSize = circleRadius;
         if (maxIconSize > 0 && iconSize > maxIconSize) {
             iconSize = maxIconSize;
+        }
+
+        int miniOffset = 0;
+        int miniSize = 22;
+        float miniCx = 0f;
+        float miniCy = 0f;
+        float miniAlpha = 1.0f;
+        if (drawMiniSection) {
+            if (Math.abs(progressRect.width() - AndroidUtilities.dp(44)) < AndroidUtilities.density) {
+                miniOffset = 0;
+                miniSize = 20;
+                miniCx = progressRect.centerX() + AndroidUtilities.dp(16 + miniOffset);
+                miniCy = progressRect.centerY() + AndroidUtilities.dp(16 + miniOffset);
+            } else {
+                miniOffset = 2;
+                miniSize = 22;
+                miniCx = progressRect.centerX() + AndroidUtilities.dp(18);
+                miniCy = progressRect.centerY() + AndroidUtilities.dp(18);
+            }
+            if (drawMiniIcon) {
+                miniAlpha = miniMediaActionDrawable.getCurrentIcon() != MediaActionDrawable.ICON_NONE ? 1.0f : 1.0f - miniMediaActionDrawable.getTransitionProgress();
+                if (miniAlpha == 0.0f) {
+                    drawMiniIcon = false;
+                }
+            }
+        }
+
+        final boolean canCacheMiniBitmap = useMiniBitmap
+            && !overlayImageView.hasBitmapImage()
+            && circlePaint.getShader() == null
+            && mediaActionDrawable.isStaticForBitmapCache();
+        final boolean drawCircleEffective = drawCircle && drawBackground;
+        final boolean hasCrossfade = circleCrossfadeColorKey >= 0;
+        final int circleColorNow = circlePaint.getColor();
+        final int circleAlphaNow = circlePaint.getAlpha();
+        final boolean reuseMiniBitmap = canCacheMiniBitmap
+            && miniDrawCacheValid
+            && cachedMiniCenterX == centerX
+            && cachedMiniCenterY == centerY
+            && cachedMiniCircleRadius == circleRadius
+            && cachedMiniIconSize == iconSize
+            && cachedMiniCircleColor == circleColorNow
+            && cachedMiniCircleAlpha == circleAlphaNow
+            && cachedMiniIcon == currentIcon
+            && cachedMiniIconColor == color
+            && cachedMiniOffset == miniOffset
+            && cachedMiniSize == miniSize
+            && cachedMiniDrawCircle == drawCircleEffective
+            && cachedMiniCrossfade == hasCrossfade
+            && cachedMiniCheckProgress == circleCheckProgress
+            && cachedMiniAlpha == miniAlpha
+            && cachedMiniIconScale == miniIconScale
+            && cachedMiniOverrideAlpha == overrideAlpha;
+
+        int restore = Integer.MIN_VALUE;
+        if (!reuseMiniBitmap) {
+            if (useMiniBitmap) {
+                miniDrawBitmap.eraseColor(0);
+            }
+            if (miniDrawCanvas != null && hasCrossfade && circleCheckProgress != 1.0f) {
+                restore = miniDrawCanvas.save();
+                float scaleMini = 1.0f - 0.1f * (1.0f - circleCheckProgress);
+                miniDrawCanvas.scale(scaleMini, scaleMini, centerX, centerY);
+            }
+            if (drawCircleEffective) {
+                if (useMiniBitmap) {
+                    miniDrawCanvas.drawCircle(centerX, centerY, circleRadius, circlePaint);
+                } else {
+                    if (currentIcon != MediaActionDrawable.ICON_NONE || wholeAlpha != 0) {
+                        if (backgroundStroke != 0) {
+                            canvas.drawCircle(centerX, centerY, (circleRadius - AndroidUtilities.dp(3.5f)), circlePaint);
+                        } else {
+                            canvas.drawCircle(centerX, centerY, circleRadius, circlePaint);
+                        }
+                    }
+                }
+            }
+            if (overlayImageView.hasBitmapImage()) {
+                overlayImageView.setAlpha(wholeAlpha * overrideAlpha * overlayImageAlpha);
+
+                if (useMiniBitmap) {
+                    overlayImageView.draw(miniDrawCanvas);
+                    miniDrawCanvas.drawCircle(centerX, centerY, circleRadius, overlayPaint);
+                } else {
+                    overlayImageView.draw(canvas);
+                    canvas.drawCircle(centerX, centerY, circleRadius, overlayPaint);
+                }
+            }
         }
         if (iconScale != 1f) {
             canvas.save();
             canvas.scale(iconScale, iconScale, centerX, centerY);
         }
-        mediaActionDrawable.setBounds(centerX - iconSize, centerY - iconSize, centerX + iconSize, centerY + iconSize);
-        mediaActionDrawable.setHasOverlayImage(overlayImageView.hasBitmapImage());
-        if ((drawMiniIcon || circleCrossfadeColorKey >= 0)) {
-            if (miniDrawCanvas != null) {
-                mediaActionDrawable.draw(miniDrawCanvas);
-            } else {
-                mediaActionDrawable.draw(canvas);
-            }
-        } else {
-            mediaActionDrawable.setOverrideAlpha(overrideAlpha);
-            mediaActionDrawable.draw(canvas);
-        }
-        if (restore != Integer.MIN_VALUE && miniDrawCanvas != null) {
-            miniDrawCanvas.restoreToCount(restore);
-        }
-
-        if ((drawMiniIcon || circleCrossfadeColorKey >= 0)) {
-            int offset;
-            int size;
-            float cx;
-            float cy;
-            if (Math.abs(progressRect.width() - AndroidUtilities.dp(44)) < AndroidUtilities.density) {
-                offset = 0;
-                size = 20;
-                cx = progressRect.centerX() + AndroidUtilities.dp(16 + offset);
-                cy = progressRect.centerY() + AndroidUtilities.dp(16 + offset);
-            } else {
-                offset = 2;
-                size = 22;
-                cx = progressRect.centerX() + AndroidUtilities.dp(18);
-                cy = progressRect.centerY() + AndroidUtilities.dp(18);
-            }
-            int halfSize = size / 2;
-
-            float alpha;
-            if (drawMiniIcon) {
-                alpha = miniMediaActionDrawable.getCurrentIcon() != MediaActionDrawable.ICON_NONE ? 1.0f : 1.0f - miniMediaActionDrawable.getTransitionProgress();
-                if (alpha == 0.0f) {
-                    drawMiniIcon = false;
+        if (!reuseMiniBitmap) {
+            mediaActionDrawable.setBounds(centerX - iconSize, centerY - iconSize, centerX + iconSize, centerY + iconSize);
+            mediaActionDrawable.setHasOverlayImage(overlayImageView.hasBitmapImage());
+            if (drawMiniSection) {
+                if (miniDrawCanvas != null) {
+                    mediaActionDrawable.draw(miniDrawCanvas);
+                } else {
+                    mediaActionDrawable.draw(canvas);
                 }
             } else {
-                alpha = 1.0f;
+                mediaActionDrawable.setOverrideAlpha(overrideAlpha);
+                mediaActionDrawable.draw(canvas);
             }
+            if (restore != Integer.MIN_VALUE && miniDrawCanvas != null) {
+                miniDrawCanvas.restoreToCount(restore);
+            }
+        }
+
+        if (drawMiniSection) {
+            int halfSize = miniSize / 2;
 
             if (miniDrawCanvas != null) {
-                miniDrawCanvas.drawCircle(AndroidUtilities.dp(18 + size + offset), AndroidUtilities.dp(18 + size + offset), AndroidUtilities.dp(halfSize + 1) * alpha * miniIconScale, Theme.checkboxSquare_eraserPaint);
+                if (!reuseMiniBitmap) {
+                    miniDrawCanvas.drawCircle(AndroidUtilities.dp(18 + miniSize + miniOffset), AndroidUtilities.dp(18 + miniSize + miniOffset), AndroidUtilities.dp(halfSize + 1) * miniAlpha * miniIconScale, Theme.checkboxSquare_eraserPaint);
+                    if (canCacheMiniBitmap) {
+                        miniDrawCacheValid = true;
+                        cachedMiniCenterX = centerX;
+                        cachedMiniCenterY = centerY;
+                        cachedMiniCircleRadius = circleRadius;
+                        cachedMiniIconSize = iconSize;
+                        cachedMiniCircleColor = circleColorNow;
+                        cachedMiniCircleAlpha = circleAlphaNow;
+                        cachedMiniIcon = currentIcon;
+                        cachedMiniIconColor = color;
+                        cachedMiniOffset = miniOffset;
+                        cachedMiniSize = miniSize;
+                        cachedMiniDrawCircle = drawCircleEffective;
+                        cachedMiniCrossfade = hasCrossfade;
+                        cachedMiniCheckProgress = circleCheckProgress;
+                        cachedMiniAlpha = miniAlpha;
+                        cachedMiniIconScale = miniIconScale;
+                        cachedMiniOverrideAlpha = overrideAlpha;
+                    } else {
+                        miniDrawCacheValid = false;
+                    }
+                }
             } else {
                 miniProgressBackgroundPaint.setColor(progressColor);
-                canvas.drawCircle(cx, cy, AndroidUtilities.dp(12), miniProgressBackgroundPaint);
+                canvas.drawCircle(miniCx, miniCy, AndroidUtilities.dp(12), miniProgressBackgroundPaint);
             }
 
             if (miniDrawCanvas != null) {
@@ -554,17 +629,19 @@ public class RadialProgress2 {
             restore = Integer.MIN_VALUE;
             if (miniIconScale < 1.0f) {
                 restore = canvas.save();
-                canvas.scale(miniIconScale, miniIconScale, cx, cy);
+                canvas.scale(miniIconScale, miniIconScale, miniCx, miniCy);
             }
 
-            canvas.drawCircle(cx, cy, AndroidUtilities.dp(halfSize) * alpha + AndroidUtilities.dp(1) * (1.0f - circleCheckProgress), circleMiniPaint);
+            canvas.drawCircle(miniCx, miniCy, AndroidUtilities.dp(halfSize) * miniAlpha + AndroidUtilities.dp(1) * (1.0f - circleCheckProgress), circleMiniPaint);
             if (drawMiniIcon) {
-                miniMediaActionDrawable.setBounds((int) (cx - AndroidUtilities.dp(halfSize) * alpha), (int) (cy - AndroidUtilities.dp(halfSize) * alpha), (int) (cx + AndroidUtilities.dp(halfSize) * alpha), (int) (cy + AndroidUtilities.dp(halfSize) * alpha));
+                miniMediaActionDrawable.setBounds((int) (miniCx - AndroidUtilities.dp(halfSize) * miniAlpha), (int) (miniCy - AndroidUtilities.dp(halfSize) * miniAlpha), (int) (miniCx + AndroidUtilities.dp(halfSize) * miniAlpha), (int) (miniCy + AndroidUtilities.dp(halfSize) * miniAlpha));
                 miniMediaActionDrawable.draw(canvas);
             }
             if (restore != Integer.MIN_VALUE) {
                 canvas.restoreToCount(restore);
             }
+        } else if (useMiniBitmap) {
+            miniDrawCacheValid = false;
         }
         if (iconScale != 1f) {
             canvas.restore();

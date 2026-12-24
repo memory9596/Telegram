@@ -39,6 +39,7 @@ public class GlassEngine {
     public static final int FLAG_INVALIDATED_OTHER = 1 << 3;
     public static final int FLAG_INVALIDATED_THEMED = 1 << 4;
     public static final int FLAG_INVALIDATED_LITE_MODE = 1 << 5;
+    private static final int FLAG_INVALIDATED_ITEM_ANIM = 1 << 6;
 
 
 
@@ -112,6 +113,7 @@ public class GlassEngine {
     private long scrollGenerationId;
     private long scrollEdgesGenerationId;
     private long otherGenerationId;
+    private long itemAnimGenerationId;
 
     private int scrollEdgesCount;
     private int scrollOffsetX;
@@ -338,6 +340,7 @@ public class GlassEngine {
     private long lastScrollEdgesGenerationId;
 
     private long lastOtherGenerationId;
+    private long lastItemAnimGenerationId;
     private long lastThemeGenerationId;
     private long lastGlassSettingsGenerationId;
 
@@ -390,7 +393,7 @@ public class GlassEngine {
 
         for (RecyclerListView recyclerListView : recyclerListViews) {
             if (recyclerListView.isAnimating()) {
-                otherGenerationId++;
+                itemAnimGenerationId++;
             }
         }
 
@@ -463,6 +466,11 @@ public class GlassEngine {
             flags |= FLAG_INVALIDATED_OTHER;
         }
 
+        if (lastItemAnimGenerationId != itemAnimGenerationId) {
+            lastItemAnimGenerationId = itemAnimGenerationId;
+            flags |= FLAG_INVALIDATED_ITEM_ANIM;
+        }
+
         if (lastScrollEdgesGenerationId != scrollEdgesGenerationId) {
             lastScrollEdgesGenerationId = scrollEdgesGenerationId;
             flags |= FLAG_INVALIDATED_SCROLL_EDGES;
@@ -475,10 +483,14 @@ public class GlassEngine {
             flags |= FLAG_INVALIDATED_SCROLL;
         }
 
-        if (flags == FLAG_INVALIDATED_SCROLL && !scrollIdleFlushRequested
+        final boolean paceableOnly = flags != 0
+            && (flags & ~(FLAG_INVALIDATED_SCROLL | FLAG_INVALIDATED_ITEM_ANIM)) == 0;
+        if (paceableOnly && !scrollIdleFlushRequested
                 && (scrollCaptureMinPixelStep > 0 || scrollCaptureMinIntervalMs > 0)) {
             final long now = SystemClock.uptimeMillis();
-            final boolean movedEnough = scrollCaptureMinPixelStep <= 0
+            final boolean isItemAnim = (flags & FLAG_INVALIDATED_ITEM_ANIM) != 0;
+            final boolean movedEnough = isItemAnim
+                || scrollCaptureMinPixelStep <= 0
                 || Math.abs(scrollOffsetX - lastCapturedScrollOffsetX) >= scrollCaptureMinPixelStep
                 || Math.abs(scrollOffsetY - lastCapturedScrollOffsetY) >= scrollCaptureMinPixelStep;
             final boolean intervalElapsed = scrollCaptureMinIntervalMs <= 0
@@ -503,6 +515,9 @@ public class GlassEngine {
                 if (scrollIdleFlushPosted && rootView != null) {
                     scrollIdleFlushPosted = false;
                     rootView.removeCallbacks(scrollIdleFlushRunnable);
+                }
+                if ((flags & FLAG_INVALIDATED_ITEM_ANIM) != 0) {
+                    flags = (flags & ~FLAG_INVALIDATED_ITEM_ANIM) | FLAG_INVALIDATED_OTHER;
                 }
                 Trace.beginSection("G.Listeners");
                 if (glassInvalidationListener != null) {
