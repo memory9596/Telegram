@@ -23300,7 +23300,7 @@ public class ChatActivity extends BaseFragment implements
                             if (loadingDownAnchorIndex < adapterMessages.size()
                                     && adapterMessages.get(loadingDownAnchorIndex).equals(loadingDownAnchor)
                                     && anchorPosition >= 0 && anchorPosition < chatAdapter.getItemCount()) {
-                                chatLayoutManager.scrollToPositionWithOffset(
+                                chatLayoutManager.preserveScrollPositionWithOffset(
                                         anchorPosition, loadingDownAnchorOffset, loadingDownAnchorFromBottom);
                             }
                         }
@@ -23343,7 +23343,7 @@ public class ChatActivity extends BaseFragment implements
                         int scrollToIndex = chatAdapter.getMessages().indexOf(scrollToMessageObject);
                         int scrollToPosition = chatAdapter.messagesStartRow + scrollToIndex;
                         if (scrollToIndex >= 0 && scrollToPosition >= 0 && scrollToPosition < chatAdapter.getItemCount()) {
-                            chatLayoutManager.scrollToPositionWithOffset(scrollToPosition, anchorOffset, anchorFromBottom);
+                            chatLayoutManager.preserveScrollPositionWithOffset(scrollToPosition, anchorOffset, anchorFromBottom);
                         }
                     }
                 }
@@ -23480,7 +23480,7 @@ public class ChatActivity extends BaseFragment implements
                         if (!postponedScroll && scrollToMessageObject != null) {
                             int scrollToIndex = messages.indexOf(scrollToMessageObject);
                             if (scrollToIndex > 0) {
-                                chatLayoutManager.scrollToPositionWithOffset(chatAdapter.messagesStartRow + scrollToIndex, top);
+                                chatLayoutManager.preserveScrollPositionWithOffset(chatAdapter.messagesStartRow + scrollToIndex, top);
                             }
                         }
                     } else if (chatAdapter.loadingUpRow >= 0 && endReached[loadIndex] && (loadIndex == 0 && mergeDialogId == 0 || loadIndex == 1)) {

@@ -126,6 +126,8 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager implements
 
     boolean mPendingScrollPositionBottom = true;
 
+    boolean mPendingScrollPreserveDelta = false;
+
     /**
      * Used to keep the offset value when {@link #scrollToPositionWithOffset(int, int)} is
      * called.
@@ -734,6 +736,7 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager implements
         mPendingSavedState = null; // we don't need this anymore
         mPendingScrollPosition = RecyclerView.NO_POSITION;
         mPendingScrollPositionOffset = INVALID_OFFSET;
+        mPendingScrollPreserveDelta = false;
         mAnchorInfo.reset();
     }
 
@@ -891,6 +894,7 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager implements
         if (mPendingScrollPosition < 0 || mPendingScrollPosition >= state.getItemCount()) {
             mPendingScrollPosition = RecyclerView.NO_POSITION;
             mPendingScrollPositionOffset = INVALID_OFFSET;
+            mPendingScrollPreserveDelta = false;
             if (DEBUG) {
                 Log.e(TAG, "ignoring invalid scroll position " + mPendingScrollPosition);
             }
@@ -1091,6 +1095,7 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager implements
     public void scrollToPosition(int position) {
         mPendingScrollPosition = position;
         mPendingScrollPositionOffset = INVALID_OFFSET;
+        mPendingScrollPreserveDelta = false;
         if (mPendingSavedState != null) {
             mPendingSavedState.invalidateAnchor();
         }
@@ -1121,16 +1126,27 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager implements
     }
 
     public void scrollToPositionWithOffset(int position, int offset, boolean bottom) {
-        if (mPendingScrollPosition == position && mPendingScrollPositionOffset == offset && mPendingScrollPositionBottom == bottom) {
+        if (mPendingScrollPosition == position && mPendingScrollPositionOffset == offset
+                && mPendingScrollPositionBottom == bottom && !mPendingScrollPreserveDelta) {
             return;
         }
         mPendingScrollPosition = position;
         mPendingScrollPositionOffset = offset;
         mPendingScrollPositionBottom = bottom;
+        mPendingScrollPreserveDelta = false;
         if (mPendingSavedState != null) {
             mPendingSavedState.invalidateAnchor();
         }
         requestLayout();
+    }
+
+    public void preserveScrollPositionWithOffset(int position, int offset) {
+        preserveScrollPositionWithOffset(position, offset, mShouldReverseLayout);
+    }
+
+    public void preserveScrollPositionWithOffset(int position, int offset, boolean bottom) {
+        scrollToPositionWithOffset(position, offset, bottom);
+        mPendingScrollPreserveDelta = true;
     }
 
 
@@ -1427,6 +1443,10 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager implements
         }
         final int scrolled = absDelta > consumed ? layoutDirection * consumed : delta;
         mOrientationHelper.offsetChildren(-scrolled);
+        if (mPendingScrollPreserveDelta && mPendingScrollPosition != RecyclerView.NO_POSITION
+                && mPendingScrollPositionOffset != INVALID_OFFSET) {
+            mPendingScrollPositionOffset += mPendingScrollPositionBottom ? scrolled : -scrolled;
+        }
         mLayoutState.mLastScrollDelta = scrolled;
         return scrolled;
     }
@@ -2644,6 +2664,7 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager implements
         mPendingScrollPosition = position;
         mPendingScrollPositionOffset = offset;
         mPendingScrollPositionBottom = bottom;
+        mPendingScrollPreserveDelta = false;
         if (mPendingSavedState != null) {
             mPendingSavedState.invalidateAnchor();
         }
