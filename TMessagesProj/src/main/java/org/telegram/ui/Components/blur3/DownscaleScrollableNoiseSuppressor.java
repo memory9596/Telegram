@@ -141,6 +141,7 @@ public class DownscaleScrollableNoiseSuppressor {
             renderNodeDownsampled = new RenderNode[1 + subeffects];
             for (int a = 0; a < (subeffects + 1); a++) {
                 renderNodeDownsampled[a] = new RenderNode(name + "_down_" + subeffects);
+                renderNodeDownsampled[a].setUseCompositingLayer(true, null);
             }
             if (subeffects > 0 || simpleModeNotAllowed) {
                 renderNodeRestored = new RenderNode[1 + subeffects];
@@ -278,6 +279,7 @@ public class DownscaleScrollableNoiseSuppressor {
             }
             for (int a = 0; a < renderNodeDownsampled.length; a++) {
                 renderNodeDownsampled[a].setRenderEffect(null);
+                renderNodeDownsampled[a].setUseCompositingLayer(false, null);
                 renderNodeDownsampled[a].discardDisplayList();
             }
             if (!simpleMode) {

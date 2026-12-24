@@ -23649,7 +23649,10 @@ public class ChatActivity extends BaseFragment implements
                             chatLayoutManager.scrollToPositionWithOffset(chatAdapter.userInfoRow, 0, false);
                         }
                     } else {
-                        chatAdapter.notifyDataSetChanged(true);
+                        chatAdapter.updateRowsSafe();
+                        if (endReached[0] && (mergeDialogId == 0 || endReached[1])) {
+                            checkDispatchHideSkeletons(fragmentBeginToShow);
+                        }
                     }
                 }
 
@@ -40222,7 +40225,11 @@ public class ChatActivity extends BaseFragment implements
                     //}
 
                     messageCell.setShowTopic(true);
-                    messageCell.setMessageObject(message, groupedMessages, pinnedBottom, pinnedTop, firstInChat, lastInChatList);
+                    if (chatListView != null && chatListView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {
+                        messageCell.setMessageObjectPrefetch(message, groupedMessages, pinnedBottom, pinnedTop, firstInChat, lastInChatList);
+                    } else {
+                        messageCell.setMessageObject(message, groupedMessages, pinnedBottom, pinnedTop, firstInChat, lastInChatList);
+                    }
                     messageCell.setSpoilersSuppressed(chatListView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE);
                     messageCell.setHighlighted(highlightMessageId != Integer.MAX_VALUE && message.getId() == highlightMessageId);
                     if (messageCell.isHighlighted() && highlightMessageQuote != null) {
@@ -40559,6 +40566,14 @@ public class ChatActivity extends BaseFragment implements
                 return 8;
             }
             return 4;
+        }
+
+        @Override
+        public void onViewRecycled(@NonNull RecyclerView.ViewHolder holder) {
+            super.onViewRecycled(holder);
+            if (holder.itemView instanceof ChatMessageCell) {
+                DownloadController.getInstance(currentAccount).removeLoadingFileObserver((ChatMessageCell) holder.itemView);
+            }
         }
 
         @Override

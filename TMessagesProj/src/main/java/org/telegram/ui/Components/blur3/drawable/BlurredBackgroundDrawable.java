@@ -1256,9 +1256,11 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
             }
             if (enabled) {
                 liquidGlassEffect = new LiquidGlassEffect(renderNodeFill);
+                renderNodeFill.setUseCompositingLayer(true, null);
             } else {
                 liquidGlassEffect = null;
                 renderNodeFill.setRenderEffect(null);
+                renderNodeFill.setUseCompositingLayer(false, null);
             }
             invalidated = true;
         }
@@ -1428,6 +1430,7 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
             if (Build.VERSION.SDK_INT >= 31) {
                 renderNodeFill.setRenderEffect(null);
             }
+            renderNodeFill.setUseCompositingLayer(false, null);
             liquidGlassEffect = null;
         }
     }

@@ -242,6 +242,25 @@ public class MediaActionDrawable extends Drawable {
         return animatingTransition ? transitionProgress : 1.0f;
     }
 
+    public boolean isStaticForBitmapCache() {
+        if (animatingTransition || currentIcon != nextIcon || transitionProgress < 1.0f) {
+            return false;
+        }
+        if (messageDrawable != null || gradientDrawable != null) {
+            return false;
+        }
+        switch (currentIcon) {
+            case ICON_CANCEL:
+            case ICON_CANCEL_FILL:
+            case ICON_EMPTY:
+            case ICON_CANCEL_PERCENT:
+            case ICON_UPDATE:
+                return false;
+            default:
+                return true;
+        }
+    }
+
     public void setBackgroundDrawable(MessageDrawable drawable) {
         messageDrawable = drawable;
     }

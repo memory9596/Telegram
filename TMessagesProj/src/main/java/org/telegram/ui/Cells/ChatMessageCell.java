@@ -1641,6 +1641,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     int totalCommentWidth;
     private int commentNumberWidth;
     boolean drawCommentButton;
+    private long lastCommentStateHash;
     Rect commentButtonRect = new Rect();
     private boolean commentButtonPressed;
 
@@ -5792,6 +5793,29 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         return false;
     }
 
+    private long computeCommentStateHash(MessageObject messageObject, MessageObject.GroupedMessages groupedMessages) {
+        final MessageObject target = (groupedMessages != null && !groupedMessages.messages.isEmpty())
+            ? groupedMessages.messages.get(0) : messageObject;
+        long h = 17L;
+        h = 31L * h + (hasDiscussion ? 1L : 0L);
+        h = 31L * h + (isRepliesChat ? 1L : 0L);
+        h = 31L * h + linkedChatId;
+        if (target != null) {
+            h = 31L * h + (target.isLinkedToChat(linkedChatId) ? 1L : 0L);
+            h = 31L * h + target.getRepliesCount();
+            final ArrayList<TLRPC.Peer> repliers = target.messageOwner != null && target.messageOwner.replies != null
+                ? target.messageOwner.replies.recent_repliers : null;
+            if (repliers != null) {
+                final int n = Math.min(repliers.size(), 3);
+                h = 31L * h + n;
+                for (int i = 0; i < n; i++) {
+                    h = 31L * h + MessageObject.getPeerId(repliers.get(i));
+                }
+            }
+        }
+        return h;
+    }
+
     int getRepliesCount() {
         if (currentMessagesGroup != null && !currentMessagesGroup.messages.isEmpty()) {
             MessageObject messageObject = currentMessagesGroup.messages.get(0);
@@ -6457,7 +6481,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             }
         }
         accessibilityText = null;
-        if (drawCommentButton || useTranscribeButton || drawSideButton == 3 && !((hasDiscussion && messageObject.isLinkedToChat(linkedChatId) || isRepliesChat) && (currentPosition == null || currentPosition.siblingHeights == null && (currentPosition.flags & MessageObject.POSITION_FLAG_BOTTOM) != 0 || currentPosition.siblingHeights != null && (currentPosition.flags & MessageObject.POSITION_FLAG_TOP) == 0))) {
+        if (useTranscribeButton
+                || (drawCommentButton && lastCommentStateHash != computeCommentStateHash(messageObject, groupedMessages))
+                || (drawSideButton == 3 && (lastCommentStateHash != computeCommentStateHash(messageObject, groupedMessages)
+                    || !((hasDiscussion && messageObject.isLinkedToChat(linkedChatId) || isRepliesChat) && (currentPosition == null || currentPosition.siblingHeights == null && (currentPosition.flags & MessageObject.POSITION_FLAG_BOTTOM) != 0 || currentPosition.siblingHeights != null && (currentPosition.flags & MessageObject.POSITION_FLAG_TOP) == 0))))) {
             dataChanged = true;
         }
         if (!messageChanged && messageObject.isDice()) {
@@ -6840,6 +6867,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             instantViewButtonText = null;
             drawForwardedName = false;
             drawCommentButton = false;
+            lastCommentStateHash = 0;
             photoImage.setSideClip(0);
             photoImage.setAspectFit(false);
             photoImage.setRoundRadiusEnabled(true);
@@ -6957,6 +6985,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 int commentCount = getRepliesCount();
                 if (!messageObject.shouldDrawWithoutBackground() && !messageObject.isAnimatedEmoji()) {
                     drawCommentButton = true;
+                    lastCommentStateHash = computeCommentStateHash(messageObject, groupedMessages);
                     int avatarsOffset = 0;
                     String comment;
                     if (commentProgress == null) {
@@ -7046,6 +7075,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     }
                     drawCommentNumber = false;
                     drawSideButton = isRepliesChat ? 2 : 3;
+                    if (drawSideButton == 3) {
+                        lastCommentStateHash = computeCommentStateHash(messageObject, groupedMessages);
+                    }
                 }
             } else {
                 commentLayout = null;
@@ -12261,6 +12293,29 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                                  boolean firstInChat
     ) {
         setMessageObject(messageObject, groupedMessages, bottomNear, topNear, firstInChat, false);
+    }
+
+    public void setMessageObjectPrefetch(MessageObject messageObject,
+                                         MessageObject.GroupedMessages groupedMessages,
+                                         boolean bottomNear,
+                                         boolean topNear,
+                                         boolean firstInChat,
+                                         boolean lastInChatList) {
+        if (!frozen) {
+            if (!attachedToWindow && messageObject != null) {
+                messageObject.animateComments = false;
+            }
+            messageObjectToSet = null;
+            groupedMessagesToSet = null;
+            setMessageContent(messageObject, groupedMessages, bottomNear, topNear, firstInChat, lastInChatList);
+        } else {
+            messageObjectToSet = messageObject;
+            groupedMessagesToSet = groupedMessages;
+            bottomNearToSet = bottomNear;
+            topNearToSet = topNear;
+            firstInChatToSet = firstInChat;
+            lastInChatListToSet = lastInChatList;
+        }
     }
 
     public void setMessageObject(MessageObject messageObject,
