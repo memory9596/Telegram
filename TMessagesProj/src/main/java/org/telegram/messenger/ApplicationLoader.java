@@ -57,6 +57,7 @@ public class ApplicationLoader extends Application {
     @SuppressLint("StaticFieldLeak")
     public static volatile Context applicationContext;
     public static volatile NetworkInfo currentNetworkInfo;
+    private static volatile boolean inu_lastNetworkOnline = true;
     public static volatile Handler applicationHandler;
 
     private static ConnectivityManager connectivityManager;
@@ -212,6 +213,7 @@ public class ApplicationLoader extends Application {
                     } catch (Throwable ignore) {
 
                     }
+                    inu_lastNetworkOnline = isNetworkOnline();
 
                     boolean isSlow = isConnectionSlow();
                     for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
@@ -222,6 +224,26 @@ public class ApplicationLoader extends Application {
             };
             IntentFilter filter = new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION);
             ApplicationLoader.applicationContext.registerReceiver(networkStateReceiver, filter);
+            // the last CONNECTIVITY_ACTION can arrive before getActiveNetworkInfo reports the network as usable,
+            // e.g. a vpn default network only regains its underlying network after the broadcast
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                connectivityManager.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                    @Override
+                    public void onBlockedStatusChanged(@NonNull Network network, boolean blocked) {
+                        AndroidUtilities.runOnUIThread(() -> networkStateReceiver.onReceive(applicationContext, null));
+                    }
+
+                    // is called when the app default network or the vpn's underlying network changes.
+                    // may be called frequently (e.g. for bandwidth estimates on mobile data), so only recheck
+                    // when we think we're offline
+                    @Override
+                    public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities networkCapabilities) {
+                        if (!inu_lastNetworkOnline) {
+                            AndroidUtilities.runOnUIThread(() -> networkStateReceiver.onReceive(applicationContext, null));
+                        }
+                    }
+                });
+            }
         } catch (Exception e) {
             e.printStackTrace();
         }
