@@ -3006,7 +3006,7 @@ public class StoriesController {
 
         @Override
         protected ArrayList<ArrayList<Integer>> getDays() {
-            return fakeDays;
+            return new ArrayList<>(fakeDays);
         }
 
         @Override
@@ -3223,7 +3223,7 @@ public class StoriesController {
 
         @Override
         protected ArrayList<ArrayList<Integer>> getDays() {
-            return fakeDays;
+            return new ArrayList<>(fakeDays);
         }
 
         @Override

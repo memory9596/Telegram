@@ -188,7 +188,7 @@ public class StoryCaptions {
     private final Runnable onAvailable;
     private DictationAsr.Route route;
     private int generation;
-    private boolean destroyed;
+    private volatile boolean destroyed;
 
     private final java.util.TreeMap<Integer, Chunk> chunks = new java.util.TreeMap<>();
     private final java.util.HashMap<Integer, Long> cuts = new java.util.HashMap<>(); // where chunk i begins, ms
@@ -856,15 +856,22 @@ public class StoryCaptions {
             long firstUs = -1;
             double pos = 0; // in the current buffer's frames
             boolean inputDone = false, outputDone = false;
+            ByteBuffer inu_sample = null;
             while (!outputDone) {
+                if (owner != null && owner.destroyed) return null;
                 if (!inputDone) {
                     final int in = codec.dequeueInputBuffer(5000);
                     if (in >= 0) {
-                        final int size = extractor.readSampleData(codec.getInputBuffer(in), 0);
+                        // the system can tear down the codec and unmap its buffers at any time, and this read may wait for a download
+                        if (inu_sample == null) inu_sample = ByteBuffer.allocateDirect(codec.getInputBuffer(in).capacity());
+                        inu_sample.clear();
+                        final int size = extractor.readSampleData(inu_sample, 0);
                         if (size < 0 || extractor.getSampleTime() > endUs) {
                             codec.queueInputBuffer(in, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                             inputDone = true;
                         } else {
+                            inu_sample.position(0).limit(size);
+                            codec.getInputBuffer(in).put(inu_sample);
                             codec.queueInputBuffer(in, 0, size, extractor.getSampleTime(), 0);
                             extractor.advance();
                         }
