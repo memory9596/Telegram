@@ -5371,6 +5371,11 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             return;
         }
         inBubbleMode = activity instanceof BubbleActivity;
+        AndroidUtilities.cancelRunOnUIThread(retryPlayerCaptionsVideo);
+        if (playerCaptions != null) {
+            playerCaptions.destroy();
+            playerCaptions = null;
+        }
         parentActivity = activity;
         activityContext = new ContextThemeWrapper(parentActivity, R.style.Theme_TMessages);
         touchSlop = ViewConfiguration.get(parentActivity).getScaledTouchSlop();
@@ -19905,6 +19910,11 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             session.dismiss();
         }
         removeObservers();
+        AndroidUtilities.cancelRunOnUIThread(retryPlayerCaptionsVideo);
+        if (playerCaptions != null) {
+            playerCaptions.destroy();
+            playerCaptions = null;
+        }
         releasePlayer(false);
         try {
             if (windowView.getParent() != null) {

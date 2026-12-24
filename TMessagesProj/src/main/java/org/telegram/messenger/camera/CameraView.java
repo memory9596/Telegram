@@ -2882,35 +2882,48 @@ public class CameraView extends FrameLayout implements TextureView.SurfaceTextur
             if (videoEncoder != null) {
                 try {
                     videoEncoder.stop();
-                    videoEncoder.release();
-                    videoEncoder = null;
                 } catch (Exception e) {
                     FileLog.e(e);
+                } finally {
+                    try {
+                        videoEncoder.release();
+                    } catch (Exception e) {
+                        FileLog.e(e);
+                    }
+                    videoEncoder = null;
                 }
             }
             if (audioEncoder != null) {
                 try {
                     audioEncoder.stop();
-                    audioEncoder.release();
-                    audioEncoder = null;
                 } catch (Exception e) {
                     FileLog.e(e);
+                } finally {
+                    try {
+                        audioEncoder.release();
+                    } catch (Exception e) {
+                        FileLog.e(e);
+                    }
+                    audioEncoder = null;
                 }
             }
-            CountDownLatch countDownLatch = new CountDownLatch(1);
-            fileWriteQueue.postRunnable(() -> {
+            if (fileWriteQueue != null && mediaMuxer != null) {
+                CountDownLatch countDownLatch = new CountDownLatch(1);
+                fileWriteQueue.postRunnable(() -> {
+                    try {
+                        mediaMuxer.finishMovie();
+                    } catch (Exception e) {
+                        e.printStackTrace();
+                    }
+                    countDownLatch.countDown();
+                });
                 try {
-                    mediaMuxer.finishMovie();
-                } catch (Exception e) {
+                    countDownLatch.await();
+                } catch (InterruptedException e) {
                     e.printStackTrace();
                 }
-                countDownLatch.countDown();
-            });
-            try {
-                countDownLatch.await();
-            } catch (InterruptedException e) {
-                e.printStackTrace();
             }
+            releaseFileWriteQueue();
 
             if (writingToDifferentFile) {
                 if (!fileToWrite.renameTo(videoFile)) {
@@ -3302,12 +3315,17 @@ public class CameraView extends FrameLayout implements TextureView.SurfaceTextur
             }
         }
 
+        private void releaseFileWriteQueue() {
+            DispatchQueue queue = fileWriteQueue;
+            fileWriteQueue = null;
+            if (queue != null) {
+                queue.postRunnable(queue::recycle);
+            }
+        }
+
         @Override
         protected void finalize() throws Throwable {
-            if (fileWriteQueue != null) {
-                fileWriteQueue.recycle();
-                fileWriteQueue = null;
-            }
+            releaseFileWriteQueue();
             try {
                 if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
                     EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
@@ -3356,6 +3374,7 @@ public class CameraView extends FrameLayout implements TextureView.SurfaceTextur
                     } catch (Exception e) {
                         FileLog.e(e);
                         encoder.handleStopRecording(0);
+                        encoder.releaseFileWriteQueue();
                         Looper.myLooper().quit();
                     }
                     break;

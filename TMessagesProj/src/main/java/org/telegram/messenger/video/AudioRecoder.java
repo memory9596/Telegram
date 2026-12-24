@@ -77,11 +77,21 @@ public class AudioRecoder {
     public void release() {
         try {
             encoder.stop();
-            for (int i = 0; i < audioInputs.size(); i++) {
-                audioInputs.get(i).release();
-            }
         } catch (Exception e) {
             FileLog.e(e);
+        } finally {
+            try {
+                encoder.release();
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+            for (int i = 0; i < audioInputs.size(); i++) {
+                try {
+                    audioInputs.get(i).release();
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+            }
         }
     }
 

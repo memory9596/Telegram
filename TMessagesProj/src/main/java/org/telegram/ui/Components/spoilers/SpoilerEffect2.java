@@ -230,7 +230,12 @@ public class SpoilerEffect2 {
 
     private void destroy() {
         destroyed = true;
-        instance = null;
+        if (instance != null && instance.get(type) == this) {
+            instance.remove(type);
+            if (instance.isEmpty()) {
+                instance = null;
+            }
+        }
         if (thread != null) {
             thread.halt();
             thread = null;
@@ -280,7 +285,7 @@ public class SpoilerEffect2 {
                     thread.halt();
                     thread = null;
                 }
-                return true;
+                return false;
             }
 
             @Override
@@ -308,6 +313,7 @@ public class SpoilerEffect2 {
         private final Runnable invalidate;
         private final SurfaceTexture surfaceTexture;
         private final Object resizeLock = new Object();
+        private final Object pauseLock = new Object();
         private boolean resize;
         private int width, height;
         private int particlesCount;
@@ -335,10 +341,19 @@ public class SpoilerEffect2 {
 
         public void halt() {
             running = false;
+            synchronized (pauseLock) {
+                pauseLock.notifyAll();
+            }
+            interrupt();
         }
 
         public void pause(boolean paused) {
-            this.paused = paused;
+            synchronized (pauseLock) {
+                this.paused = paused;
+                if (!paused) {
+                    pauseLock.notifyAll();
+                }
+            }
         }
 
         @Override
@@ -362,10 +377,17 @@ public class SpoilerEffect2 {
                     dt = MAX_DELTA;
                 }
 
-                while (paused) {
-                    try {
-                        sleep(1000);
-                    } catch (Exception ignore) {}
+                synchronized (pauseLock) {
+                    while (paused && running) {
+                        try {
+                            pauseLock.wait();
+                        } catch (InterruptedException ignore) {
+                            break;
+                        }
+                    }
+                }
+                if (!running) {
+                    break;
                 }
 
                 checkResize();

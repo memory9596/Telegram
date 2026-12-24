@@ -1235,6 +1235,7 @@ public abstract class BaseFragment {
         fragment.onTransitionAnimationStart(true, false);
         // an edge-to-edge screen lies under the navigation bar and gets the window insets the sheet's container takes
         final boolean edgeToEdge = fragment.isSupportEdgeToEdge();
+        final INavigationLayout sheetLayout = actionBarLayout[0];
         bottomSheet[0] = new BottomSheet(getParentActivity(), true, fragment.getResourceProvider()) {
             {
                 occupyNavigationBar = params != null && params.occupyNavigationBar;
@@ -1254,6 +1255,19 @@ public abstract class BaseFragment {
                 containerView = view;
                 setApplyBottomPadding(false);
                 setOnDismissListener(dialog -> {
+                    java.util.List<BaseFragment> sheetStack = sheetLayout.getFragmentStack();
+                    if (sheetStack != null && !sheetStack.isEmpty()) {
+                        ArrayList<BaseFragment> remaining = new ArrayList<>(sheetStack);
+                        for (int i = remaining.size() - 1; i >= 0; i--) {
+                            BaseFragment child = remaining.get(i);
+                            if (child == null || child == fragment || child.isFinished) {
+                                continue;
+                            }
+                            child.onPause();
+                            child.onFragmentDestroy();
+                        }
+                        sheetStack.clear();
+                    }
                     fragment.onPause();
                     fragment.onFragmentDestroy();
                     if (params != null && params.onDismiss != null) {

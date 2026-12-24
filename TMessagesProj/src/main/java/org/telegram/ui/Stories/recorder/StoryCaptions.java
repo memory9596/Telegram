@@ -78,6 +78,10 @@ public class StoryCaptions {
         default boolean streamed() {
             return false;
         }
+        /** Gives {@code extractor} the video, notifying {@code onCreated} before {@code setDataSource} so callers can close it on throw or destroy. */
+        default java.io.Closeable open(MediaExtractor extractor, org.telegram.messenger.Utilities.Callback<java.io.Closeable> onCreated) throws java.io.IOException {
+            return open(extractor);
+        }
     }
 
     /** A video that is all on the device. */
@@ -113,7 +117,13 @@ public class StoryCaptions {
 
             @Override
             public java.io.Closeable open(MediaExtractor extractor) throws java.io.IOException {
+                return open(extractor, null);
+            }
+
+            @Override
+            public java.io.Closeable open(MediaExtractor extractor, org.telegram.messenger.Utilities.Callback<java.io.Closeable> onCreated) throws java.io.IOException {
                 final StreamSource source = new StreamSource(uri, size);
+                if (onCreated != null) onCreated.run(source);
                 extractor.setDataSource(source);
                 return source;
             }
@@ -1606,11 +1616,22 @@ public class StoryCaptions {
             this.endUs = endMs > startMs ? endMs * 1000L : Long.MAX_VALUE;
             java.io.Closeable opened = null;
             MediaCodec dec = null;
+            final java.io.Closeable[] created = new java.io.Closeable[1];
             try {
-                opened = file.open(extractor);
-                if (owner != null && opened != null) {
-                    owner.activeSources.add(opened);
-                    if (owner.destroyed) opened.close();
+                if (owner != null && owner.destroyed) throw new java.io.InterruptedIOException();
+                opened = file.open(extractor, c -> {
+                    created[0] = c;
+                    if (owner != null) {
+                        owner.activeSources.add(c);
+                        if (owner.destroyed) {
+                            try {
+                                c.close();
+                            } catch (Throwable ignore) {}
+                        }
+                    }
+                });
+                if (owner != null && owner.destroyed) {
+                    throw new java.io.InterruptedIOException();
                 }
                 MediaFormat format = null;
                 for (int i = 0; i < extractor.getTrackCount(); i++) {
@@ -1631,13 +1652,12 @@ public class StoryCaptions {
                     channels = format.containsKey(MediaFormat.KEY_CHANNEL_COUNT) ? format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 1;
                 }
             } catch (Throwable e) {
-                try {
-                    if (dec != null) {
-                        dec.stop();
-                        dec.release();
-                    }
-                } catch (Throwable ignore) {}
-                extractor.release();
+                if (dec != null) {
+                    try { dec.stop(); } catch (Throwable ignore) {}
+                    try { dec.release(); } catch (Throwable ignore) {}
+                }
+                try { extractor.release(); } catch (Throwable ignore) {}
+                if (opened == null) opened = created[0];
                 if (opened != null) {
                     if (owner != null) owner.activeSources.remove(opened);
                     try {
@@ -1731,12 +1751,16 @@ public class StoryCaptions {
         public synchronized void close() {
             if (closed) return;
             closed = true;
-            try {
-                if (codec != null) {
+            if (codec != null) {
+                try {
                     codec.stop();
-                    codec.release();
+                } catch (Throwable ignore) {
+                } finally {
+                    try {
+                        codec.release();
+                    } catch (Throwable ignore) {}
                 }
-            } catch (Throwable ignore) {}
+            }
             try {
                 extractor.release();
             } catch (Throwable ignore) {}

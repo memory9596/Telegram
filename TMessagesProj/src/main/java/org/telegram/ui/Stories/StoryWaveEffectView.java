@@ -25,6 +25,7 @@ import androidx.annotation.NonNull;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.DispatchQueue;
+import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LiteMode;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.Utilities;
@@ -271,20 +272,25 @@ public class StoryWaveEffectView extends TextureView implements TextureView.Surf
         @Override
         public void run() {
             running = true;
-            eglSetup(surfaceTexture);
-            final long maxdt = (long) (1000L / Math.max(30, AndroidUtilities.screenRefreshRate));
-            start = System.currentTimeMillis();
-            while (running) {
-                long start = System.currentTimeMillis();
-                drawFrame();
-                long dt = System.currentTimeMillis() - start;
-                if (dt < maxdt - 1) {
-                    try {
-                        Thread.sleep(maxdt - 1 - dt);
-                    } catch (Exception ignore) {}
+            try {
+                eglSetup(surfaceTexture);
+                final long maxdt = (long) (1000L / Math.max(30, AndroidUtilities.screenRefreshRate));
+                start = System.currentTimeMillis();
+                while (running) {
+                    long start = System.currentTimeMillis();
+                    drawFrame();
+                    long dt = System.currentTimeMillis() - start;
+                    if (dt < maxdt - 1) {
+                        try {
+                            Thread.sleep(maxdt - 1 - dt);
+                        } catch (Exception ignore) {}
+                    }
                 }
+            } catch (Throwable e) {
+                FileLog.e(e);
+            } finally {
+                cleanup();
             }
-            cleanup();
         }
 
         private void eglSetup(SurfaceTexture surface) {
@@ -446,16 +452,55 @@ public class StoryWaveEffectView extends TextureView implements TextureView.Surf
         private void cleanup() {
             running = false;
 
-            egl.eglMakeCurrent(eglDisplay, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_CONTEXT);
-            egl.eglDestroySurface(eglDisplay, eglSurface);
-            egl.eglDestroyContext(eglDisplay, eglContext);
-            egl.eglTerminate(eglDisplay);
+            if (bitmap != null) {
+                if (!bitmap.isRecycled()) {
+                    bitmap.recycle();
+                }
+                bitmap = null;
+            }
+            if (inited) {
+                if (program != 0) {
+                    GLES20.glDeleteProgram(program);
+                    program = 0;
+                }
+                if (textureId[0] != 0) {
+                    GLES20.glDeleteTextures(1, textureId, 0);
+                    textureId[0] = 0;
+                }
+                inited = false;
+            }
+            if (egl != null && eglDisplay != null && eglDisplay != EGL10.EGL_NO_DISPLAY) {
+                egl.eglMakeCurrent(eglDisplay, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_CONTEXT);
+                if (eglSurface != null && eglSurface != EGL10.EGL_NO_SURFACE) {
+                    egl.eglDestroySurface(eglDisplay, eglSurface);
+                    eglSurface = null;
+                }
+                if (eglContext != null && eglContext != EGL10.EGL_NO_CONTEXT) {
+                    egl.eglDestroyContext(eglDisplay, eglContext);
+                    eglContext = null;
+                }
+                egl.eglTerminate(eglDisplay);
+                eglDisplay = null;
+            }
 
-            GLES20.glDeleteProgram(program);
-
+            final SurfaceTexture st = surfaceTexture;
+            surfaceTexture = null;
             AndroidUtilities.runOnUIThread(() -> {
-                WindowManager windowManager = (WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE);
-                windowManager.removeView(StoryWaveEffectView.this);
+                try {
+                    WindowManager windowManager = (WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE);
+                    if (windowManager != null && StoryWaveEffectView.this.getParent() != null) {
+                        windowManager.removeView(StoryWaveEffectView.this);
+                    }
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+                if (st != null) {
+                    try {
+                        st.release();
+                    } catch (Exception e) {
+                        FileLog.e(e);
+                    }
+                }
             });
         }
     }
