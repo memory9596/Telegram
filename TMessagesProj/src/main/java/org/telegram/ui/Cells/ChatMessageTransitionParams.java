@@ -911,6 +911,12 @@ public class ChatMessageTransitionParams {
 
     public void onDetach() {
         wasDraw = false;
+        AnimatedEmojiSpan.release(cell, animateOutAnimateEmoji);
+        animateOutAnimateEmoji = null;
+        AnimatedEmojiSpan.release(cell, animateOutAnimateEmojiReply);
+        animateOutAnimateEmojiReply = null;
+        AnimatedEmojiSpan.release(cell, animateTitleLayoutEmoji);
+        animateTitleLayoutEmoji = null;
     }
 
     public void resetAnimation() {
@@ -960,6 +966,8 @@ public class ChatMessageTransitionParams {
         animateOutCaptionLayout = null;
         AnimatedEmojiSpan.release(cell, animateOutAnimateEmoji);
         animateOutAnimateEmoji = null;
+        AnimatedEmojiSpan.release(cell, animateOutAnimateEmojiReply);
+        animateOutAnimateEmojiReply = null;
         moveCaption = false;
         animateDrawingTimeAlpha = false;
         transitionBotButtons.clear();
@@ -1010,6 +1018,7 @@ public class ChatMessageTransitionParams {
         cell.reactionsLayoutInBubble.resetAnimation();
         animateTitleLayout = null;
         AnimatedEmojiSpan.release(cell, animateTitleLayoutEmoji);
+        animateTitleLayoutEmoji = null;
     }
 
     public boolean supportChangeAnimation() {

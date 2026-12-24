@@ -294,6 +294,7 @@ public class FileUploadOperation {
 
         final int currentRequestBytes;
         final byte[] currentRequestIv;
+        NativeByteBuffer requestBuffer = null;
         try {
             started = true;
             if (stream == null) {
@@ -502,6 +503,7 @@ public class FileUploadOperation {
                 toAdd += 16 - currentRequestBytes % 16;
             }
             NativeByteBuffer sendBuffer = new NativeByteBuffer(currentRequestBytes + toAdd);
+            requestBuffer = sendBuffer;
             if (nextPartFirst || currentRequestBytes != uploadChunkSize || estimatedSize == 0 && totalPartsCount == currentPartNum + 1) {
                 if (uploadFirstPartLater) {
                     nextPartFirst = true;
@@ -548,6 +550,9 @@ public class FileUploadOperation {
             readBytesCount += currentRequestBytes;
         } catch (Exception e) {
             FileLog.e(e);
+            if (requestBuffer != null) {
+                requestBuffer.reuse();
+            }
             state = 4;
             delegate.didFailedUploadingFile(this);
             cleanup();

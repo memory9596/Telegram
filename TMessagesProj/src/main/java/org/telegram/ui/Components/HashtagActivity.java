@@ -90,6 +90,17 @@ public class HashtagActivity extends BaseFragment implements NotificationCenter.
         getMessagesController().getStoriesController().attachedSearchLists.remove(storiesList);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.storiesListUpdated);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.hashtagSearchUpdated);
+        if (transitAnimator != null) {
+            transitAnimator.cancel();
+            transitAnimator = null;
+        }
+        if (contentViewAnimator != null) {
+            contentViewAnimator.cancel();
+            contentViewAnimator = null;
+        }
+        if (sharedMediaLayout != null) {
+            sharedMediaLayout.onDestroy();
+        }
         super.onFragmentDestroy();
     }
 

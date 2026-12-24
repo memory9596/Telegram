@@ -22,10 +22,15 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedList;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.regex.Matcher;
@@ -226,8 +231,27 @@ public class FileLoader extends BaseController {
     private static SparseArray<File> mediaDirs = null;
     private FileLoaderDelegate delegate = null;
 
+    private static final int MAX_RECENT_PARENT_OBJECTS = 128;
+
+    private static final class ParentObjectReference extends WeakReference<Object> {
+        private final int reference;
+
+        private ParentObjectReference(int reference, Object referent, ReferenceQueue<Object> queue) {
+            super(referent, queue);
+            this.reference = reference;
+        }
+    }
+
     private int lastReferenceId;
-    private final ConcurrentHashMap<Integer, Object> parentObjectReferences = new ConcurrentHashMap<>();
+    private final Object parentObjectReferencesLock = new Object();
+    private final HashMap<Integer, ParentObjectReference> parentObjectReferences = new HashMap<>();
+    private final ReferenceQueue<Object> parentObjectReferenceQueue = new ReferenceQueue<>();
+    private final LinkedHashMap<Integer, Object> recentParentObjects = new LinkedHashMap<Integer, Object>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Integer, Object> eldest) {
+            return size() > MAX_RECENT_PARENT_OBJECTS;
+        }
+    };
 
     private static final FileLoader[] Instance = new FileLoader[UserConfig.MAX_ACCOUNT_COUNT];
 
@@ -280,13 +304,37 @@ public class FileLoader extends BaseController {
     }
 
     public int getFileReference(Object parentObject) {
-        int reference = lastReferenceId++;
-        parentObjectReferences.put(reference, parentObject);
-        return reference;
+        synchronized (parentObjectReferencesLock) {
+            purgeParentObjectReferences();
+            int reference = lastReferenceId++;
+            if (parentObject != null) {
+                parentObjectReferences.put(reference, new ParentObjectReference(reference, parentObject, parentObjectReferenceQueue));
+                recentParentObjects.put(reference, parentObject);
+            }
+            return reference;
+        }
     }
 
     public Object getParentObject(int reference) {
-        return parentObjectReferences.get(reference);
+        synchronized (parentObjectReferencesLock) {
+            purgeParentObjectReferences();
+            ParentObjectReference parentObjectReference = parentObjectReferences.get(reference);
+            Object parentObject = parentObjectReference != null ? parentObjectReference.get() : null;
+            if (parentObject != null) {
+                recentParentObjects.put(reference, parentObject);
+            }
+            return parentObject;
+        }
+    }
+
+    private void purgeParentObjectReferences() {
+        Reference<?> polled;
+        while ((polled = parentObjectReferenceQueue.poll()) != null) {
+            ParentObjectReference parentObjectReference = (ParentObjectReference) polled;
+            if (parentObjectReferences.get(parentObjectReference.reference) == parentObjectReference) {
+                parentObjectReferences.remove(parentObjectReference.reference);
+            }
+        }
     }
 
     public void setLoadingVideoInternal(TLRPC.Document document, boolean player) {
@@ -1950,20 +1998,20 @@ public class FileLoader extends BaseController {
     }
 
     public static boolean copyFile(InputStream sourceFile, File destFile, int maxSize) throws IOException {
-        FileOutputStream out = new FileOutputStream(destFile);
-        byte[] buf = new byte[4096];
-        int len;
-        int totalLen = 0;
-        while ((len = sourceFile.read(buf)) > 0) {
-            Thread.yield();
-            out.write(buf, 0, len);
-            totalLen += len;
-            if (maxSize > 0 && totalLen >= maxSize) {
-                break;
+        try (FileOutputStream out = new FileOutputStream(destFile)) {
+            byte[] buf = new byte[4096];
+            int len;
+            int totalLen = 0;
+            while ((len = sourceFile.read(buf)) > 0) {
+                Thread.yield();
+                out.write(buf, 0, len);
+                totalLen += len;
+                if (maxSize > 0 && totalLen >= maxSize) {
+                    break;
+                }
             }
+            out.getFD().sync();
         }
-        out.getFD().sync();
-        out.close();
         return true;
     }
 

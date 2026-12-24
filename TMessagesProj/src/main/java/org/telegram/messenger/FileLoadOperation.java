@@ -665,16 +665,6 @@ public class FileLoadOperation {
                             }
                             filePartsStream.seek(0);
                             filePartsStream.write(filesQueueByteBuffer.buf, 0, bufferSize);
-                            writingToFilePartsStream = false;
-                            if (closeFilePartsStreamOnWriteEnd) {
-                                try {
-                                    filePartsStream.getChannel().close();
-                                } catch (Exception e) {
-                                    FileLog.e(e);
-                                }
-                                filePartsStream.close();
-                                filePartsStream = null;
-                            }
                         }
                     } catch (Exception e) {
                         FileLog.e(e, false);
@@ -682,6 +672,28 @@ public class FileLoadOperation {
                             LaunchActivity.checkFreeDiscSpaceStatic(1);
                         } else if (AndroidUtilities.isEROFS(e)) {
                             SharedConfig.checkSdCard(cacheFileFinal);
+                        }
+                    } finally {
+                        synchronized (FileLoadOperation.this) {
+                            writingToFilePartsStream = false;
+                            if (closeFilePartsStreamOnWriteEnd && filePartsStream != null) {
+                                try {
+                                    filePartsStream.getFD().sync();
+                                } catch (Exception e) {
+                                    FileLog.e(e);
+                                }
+                                try {
+                                    filePartsStream.getChannel().close();
+                                } catch (Exception e) {
+                                    FileLog.e(e);
+                                }
+                                try {
+                                    filePartsStream.close();
+                                } catch (Exception e) {
+                                    FileLog.e(e);
+                                }
+                                filePartsStream = null;
+                            }
                         }
                     }
                     totalTime += System.currentTimeMillis() - time;
@@ -1671,10 +1683,9 @@ public class FileLoadOperation {
                 File cacheFileTempLocal = cacheFileTempFinal;
                 if (cacheFileTempLocal != null) {
                     if (ungzip) {
-                        try {
-                            GZIPInputStream gzipInputStream = new GZIPInputStream(new FileInputStream(cacheFileTempLocal));
+                        try (FileInputStream fileInputStream = new FileInputStream(cacheFileTempLocal);
+                             GZIPInputStream gzipInputStream = new GZIPInputStream(fileInputStream)) {
                             FileLoader.copyFile(gzipInputStream, cacheFileGzipTemp, 1024 * 1024 * 2);
-                            gzipInputStream.close();
                             cacheFileTempLocal.delete();
                             cacheFileTempLocal = cacheFileGzipTemp;
                             ungzip = false;

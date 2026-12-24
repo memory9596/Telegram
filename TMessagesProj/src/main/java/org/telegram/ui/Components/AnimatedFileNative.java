@@ -90,7 +90,7 @@ public class AnimatedFileNative {
         return mRecycled.get();
     }
 
-    public void recycle() {
+    public synchronized void recycle() {
         if (mRecycled.compareAndSet(false, true)) {
             long ptr = mNativePtr;
             mNativePtr = 0;

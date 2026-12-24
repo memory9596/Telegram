@@ -43,6 +43,7 @@ import java.util.HashMap;
 class ChatMessageBotButtons {
 
     private final ChatMessageCell cell;
+    private final org.telegram.ui.Components.AnimatedEmojiSpan.InvalidateHolder invalidateHolder;
 
     private Path path = new Path();
     private float[] radii = new float[8];
@@ -54,6 +55,31 @@ class ChatMessageBotButtons {
 
     ChatMessageBotButtons(ChatMessageCell cell) {
         this.cell = cell;
+        this.invalidateHolder = cell::invalidateOutbounds;
+    }
+
+    void attachButtons(ArrayList<BotButton> botButtons) {
+        if (botButtons == null) {
+            return;
+        }
+        for (int a = 0, N = botButtons.size(); a < N; a++) {
+            BotButton button = botButtons.get(a);
+            if (button.animatedEmojiDrawable != null) {
+                button.animatedEmojiDrawable.addView(invalidateHolder);
+            }
+        }
+    }
+
+    void detachButtons(ArrayList<BotButton> botButtons) {
+        if (botButtons == null) {
+            return;
+        }
+        for (int a = 0, N = botButtons.size(); a < N; a++) {
+            BotButton button = botButtons.get(a);
+            if (button.animatedEmojiDrawable != null) {
+                button.animatedEmojiDrawable.removeView(invalidateHolder);
+            }
+        }
     }
 
     void layoutButtons(MessageObject messageObject, BotInlineKeyboard.Source inlineButtons, int separatorHeight, boolean drawAvatar) {
@@ -101,6 +127,7 @@ class ChatMessageBotButtons {
             oldByPosition = null;
         }
         buttonsByData.clear();
+        buttonsByPosition.clear();
         if (inlineButtons != null) {
             int separatorsHeight = 0;
             for (int row = 0; row < rows; row++) {
@@ -126,7 +153,9 @@ class ChatMessageBotButtons {
                     final int iconRes = inlineButton.getIconRes();
                     if (emojiId != 0) {
                         botButton.animatedEmojiDrawable = new AnimatedEmojiDrawable(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES, cell.currentAccount, emojiId);
-                        botButton.animatedEmojiDrawable.addView(cell::invalidateOutbounds);
+                        if (cell.isCellAttachedToWindow()) {
+                            botButton.animatedEmojiDrawable.addView(invalidateHolder);
+                        }
                         botButton.animatedEmojiDrawable.setColorFilter(new PorterDuffColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN));
                     } else if (iconRes != 0) {
                         botButton.iconDrawable = cell.getResources().getDrawable(iconRes);

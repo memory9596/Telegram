@@ -120,6 +120,7 @@ public class PkPassParser {
 
     private void readArchive(InputStream raw) throws IOException, PkPassException {
         ZipInputStream zip = new ZipInputStream(raw);
+        try {
         HashSet<String> names = new HashSet<>();
         byte[] buffer = new byte[16 * 1024];
         long inflated = 0;
@@ -172,6 +173,9 @@ public class PkPassParser {
             if (out != null) {
                 files.put(name, out.toByteArray());
             }
+        }
+        } finally {
+            zip.close();
         }
     }
 

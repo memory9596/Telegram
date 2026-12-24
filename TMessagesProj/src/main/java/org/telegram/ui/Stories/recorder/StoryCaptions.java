@@ -62,6 +62,10 @@ public class StoryCaptions {
         String key();
         /** Gives {@code extractor} the video; returns what to close when it's done with (or null). */
         java.io.Closeable open(MediaExtractor extractor) throws java.io.IOException;
+        /** Gives {@code extractor} the video, notifying {@code onCreated} before {@code setDataSource} so callers can close it on throw or destroy. */
+        default java.io.Closeable open(MediaExtractor extractor, org.telegram.messenger.Utilities.Callback<java.io.Closeable> onCreated) throws java.io.IOException {
+            return open(extractor);
+        }
     }
 
     /** A video that is all on the device. */
@@ -97,7 +101,13 @@ public class StoryCaptions {
 
             @Override
             public java.io.Closeable open(MediaExtractor extractor) throws java.io.IOException {
+                return open(extractor, null);
+            }
+
+            @Override
+            public java.io.Closeable open(MediaExtractor extractor, org.telegram.messenger.Utilities.Callback<java.io.Closeable> onCreated) throws java.io.IOException {
                 final StreamSource source = new StreamSource(uri, size);
+                if (onCreated != null) onCreated.run(source);
                 extractor.setDataSource(source);
                 return source;
             }
@@ -808,12 +818,21 @@ public class StoryCaptions {
         final MediaExtractor extractor = new MediaExtractor();
         MediaCodec codec = null;
         java.io.Closeable source = null;
+        final java.io.Closeable[] created = new java.io.Closeable[1];
         try {
-            source = file.open(extractor);
-            if (owner != null && source != null) {
-                owner.activeSources.add(source);
-                if (owner.destroyed) source.close();
-            }
+            if (owner != null && owner.destroyed) return null;
+            source = file.open(extractor, c -> {
+                created[0] = c;
+                if (owner != null) {
+                    owner.activeSources.add(c);
+                    if (owner.destroyed) {
+                        try {
+                            c.close();
+                        } catch (Throwable ignore) {}
+                    }
+                }
+            });
+            if (owner != null && owner.destroyed) return null;
             MediaFormat format = null;
             for (int i = 0; i < extractor.getTrackCount(); i++) {
                 final MediaFormat f = extractor.getTrackFormat(i);
@@ -889,13 +908,18 @@ public class StoryCaptions {
             }
             return count == 0 ? null : Arrays.copyOf(out, count);
         } finally {
-            try {
-                if (codec != null) {
+            if (codec != null) {
+                try {
                     codec.stop();
-                    codec.release();
+                } catch (Throwable ignore) {
+                } finally {
+                    try {
+                        codec.release();
+                    } catch (Throwable ignore) {}
                 }
-            } catch (Throwable ignore) {}
+            }
             extractor.release();
+            if (source == null) source = created[0];
             if (source != null) {
                 if (owner != null) owner.activeSources.remove(source);
                 try {

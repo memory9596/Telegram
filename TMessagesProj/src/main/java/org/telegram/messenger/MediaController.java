@@ -6681,8 +6681,8 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
         String cacheKey = width + "" + height + "" + bitrate;
         Integer cachedBitrate = cachedEncoderBitrates.get(cacheKey);
         if (cachedBitrate != null) return cachedBitrate;
+        MediaCodec encoder = null;
         try {
-            MediaCodec encoder = null;
             if (tryHevc) {
                 try {
                     encoder = MediaCodec.createEncoderByType("video/hevc");
@@ -6700,10 +6700,15 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
             encoder.configure(outputFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             int encoderBitrate = (int) (encoder.getOutputFormat().getInteger(MediaFormat.KEY_BIT_RATE));
             cachedEncoderBitrates.put(cacheKey, encoderBitrate);
-            encoder.release();
             return encoderBitrate;
         } catch (Exception e) {
             return bitrate;
+        } finally {
+            if (encoder != null) {
+                try {
+                    encoder.release();
+                } catch (Exception ignore) {}
+            }
         }
     }
 

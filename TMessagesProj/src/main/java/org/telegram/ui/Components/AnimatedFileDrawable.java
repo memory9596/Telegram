@@ -89,7 +89,7 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
     private AnimatedFileBuffer nextRenderingBuffer2;
     private AnimatedFileBuffer backgroundBuffer;
 
-    private boolean destroyWhenDone;
+    private volatile boolean destroyWhenDone;
     private boolean decoderCreated;
     private boolean decodeSingleFrame;
     private boolean singleFrameDecoded;
@@ -161,8 +161,13 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
 
     @UiThread
     private void uiRunnableNoFrameImpl() {
-        chekDestroyDecoder();
         loadFrameTask = null;
+        if (isRecycled || destroyWhenDone) {
+            releaseRecycledResources();
+            invalidateInternal();
+            return;
+        }
+        chekDestroyDecoder();
         if (pendingSeekToUI >= 0 && pendingSeekTo == -1) {
             pendingSeekToUI = -1;
             invalidateAfter = 0;
@@ -198,6 +203,13 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
                         cacheGenRunnable = null;
                     }
                     generatingCache = false;
+                    if (isRecycled || destroyWhenDone) {
+                        if (loadFrameTask == null) {
+                            releaseRecycledResources();
+                        }
+                        invalidateInternal();
+                        return;
+                    }
                     chekDestroyDecoder();
                     scheduleNextGetFrame();
                 });
@@ -242,6 +254,12 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
 
     @UiThread
     private void uiRunnableImpl() {
+        loadFrameTask = null;
+        if (isRecycled || destroyWhenDone) {
+            releaseRecycledResources();
+            invalidateInternal();
+            return;
+        }
         chekDestroyDecoder();
         requestInlineDuration();
         if (stream != null && pendingRemoveLoading) {
@@ -257,7 +275,6 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
         } else {
             forceDecodeAfterNextFrame = false;
         }
-        loadFrameTask = null;
 
         if (pendingSeekToUI >= 0) {
             nextRenderingBuffer = backgroundBuffer;
@@ -353,6 +370,10 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
             updateScaleFactor();
             decoderCreated = !isWebmSticker || mDecoder != null || (decoderTryCount++) > MAX_TRIES;
             AndroidUtilities.runOnUIThread(AnimatedFileDrawable.this::checkChoreographerInternal);
+            if (isRecycled) {
+                AndroidUtilities.runOnUIThread(uiRunnableNoFrame);
+                return;
+            }
         }
         try {
             if (bitmapsCache != null && !inlineTimelineEnabled) {
@@ -722,6 +743,47 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
         mDecoder.seekToMs(ms, true);
     }
 
+    @UiThread
+    private void releaseRecycledResources() {
+        destroyWhenDone = false;
+        if (mDecoder != null) {
+            mDecoder.recycle();
+            mDecoder = null;
+        }
+
+        ArrayList<Bitmap> bitmapToRecycle = new ArrayList<>();
+        if (renderingBuffer != null) {
+            bitmapToRecycle.add(renderingBuffer.bitmap);
+        }
+        if (nextRenderingBuffer != null) {
+            bitmapToRecycle.add(nextRenderingBuffer.bitmap);
+        }
+        if (nextRenderingBuffer2 != null) {
+            bitmapToRecycle.add(nextRenderingBuffer2.bitmap);
+        }
+        if (backgroundBuffer != null) {
+            bitmapToRecycle.add(backgroundBuffer.bitmap);
+        }
+        for (AnimatedFileBuffer buffer : unusedBuffers) {
+            if (buffer != null) {
+                bitmapToRecycle.add(buffer.bitmap);
+            }
+        }
+
+        unusedBuffers.clear();
+        renderingBuffer = null;
+        nextRenderingBuffer = null;
+        nextRenderingBuffer2 = null;
+        backgroundBuffer = null;
+
+        if (decodeQueue != null) {
+            decodeQueue.recycle();
+            decodeQueue = null;
+        }
+        getPaint().setShader(null);
+        AndroidUtilities.recycleBitmaps(bitmapToRecycle);
+    }
+
     public void recycle() {
         if (!secondParentViews.isEmpty()) {
             recycleWithSecond = true;
@@ -729,60 +791,33 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
         }
         isRunning = false;
         isRecycled = true;
-        AndroidUtilities.runOnUIThread(this::cancelInlineDuration);
-        checkChoreographer();
-        if (cacheGenRunnable != null) {
-            BitmapsCache.decrementTaskCounter();
-            RLottieDrawable.lottieCacheGenerateQueue.cancelRunnable(cacheGenRunnable);
-            cacheGenRunnable = null;
-        }
-        if (loadFrameTask == null) {
-            if (mDecoder != null) {
-                mDecoder.recycle();
-                mDecoder = null;
-            }
-
-            ArrayList<Bitmap> bitmapToRecycle = new ArrayList<>();
-            if (renderingBuffer != null) {
-                bitmapToRecycle.add(renderingBuffer.bitmap);
-            }
-            if (nextRenderingBuffer != null) {
-                bitmapToRecycle.add(nextRenderingBuffer.bitmap);
-            }
-            if (nextRenderingBuffer2 != null) {
-                bitmapToRecycle.add(nextRenderingBuffer2.bitmap);
-            }
-            if (backgroundBuffer != null) {
-                bitmapToRecycle.add(backgroundBuffer.bitmap);
-            }
-            for (AnimatedFileBuffer buffer : unusedBuffers) {
-                if (buffer != null) {
-                    bitmapToRecycle.add(buffer.bitmap);
+        destroyWhenDone = true;
+        AnimatedFileNative decoder = mDecoder;
+        if (decoder != null) {
+            synchronized (decoder) {
+                if (!decoder.isDestroyed()) {
+                    decoder.stopDecoder();
                 }
             }
-
-          //  unusedBuffers.remove(backgroundBuffer);
-            unusedBuffers.clear();
-            renderingBuffer = null;
-            nextRenderingBuffer = null;
-            nextRenderingBuffer2 = null;
-            backgroundBuffer = null;
-
-            if (decodeQueue != null) {
-                decodeQueue.recycle();
-                decodeQueue = null;
-            }
-            getPaint().setShader(null);
-            AndroidUtilities.recycleBitmaps(bitmapToRecycle);
-        } else {
-            destroyWhenDone = true;
         }
         if (stream != null) {
             stream.cancel(true);
             stream = null;
         }
-        // recycle() is also called from ImageLoader / finalizer threads, parents may only be invalidated on the UI thread
-        AndroidUtilities.executeOnUIThread(this::invalidateInternal);
+        // recycle() is also called from ImageLoader / finalizer threads; release UI-owned state on UI thread
+        AndroidUtilities.executeOnUIThread(() -> {
+            cancelInlineDuration();
+            checkChoreographer();
+            if (cacheGenRunnable != null) {
+                BitmapsCache.decrementTaskCounter();
+                RLottieDrawable.lottieCacheGenerateQueue.cancelRunnable(cacheGenRunnable);
+                cacheGenRunnable = null;
+            }
+            if (loadFrameTask == null) {
+                releaseRecycledResources();
+            }
+            invalidateInternal();
+        });
     }
 
     public void resetStream(boolean stop) {

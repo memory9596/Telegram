@@ -32,8 +32,11 @@ import org.telegram.ui.LaunchActivity;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 public class DownloadController extends BaseController implements NotificationCenter.NotificationCenterDelegate {
 
@@ -69,7 +72,7 @@ public class DownloadController extends BaseController implements NotificationCe
     private HashMap<Pair<Long, Integer>, DownloadObject> downloadQueuePairs = new HashMap<>();
 
     private HashMap<String, ArrayList<WeakReference<FileDownloadProgressListener>>> loadingFileObservers = new HashMap<>();
-    private HashMap<String, ArrayList<MessageObject>> loadingFileMessagesObservers = new HashMap<>();
+    private HashMap<String, Set<MessageObject>> loadingFileMessagesObservers = new HashMap<>();
     private SparseArray<String> observersByTag = new SparseArray<>();
     private boolean listenerInProgress = false;
     private HashMap<String, FileDownloadProgressListener> addLaterArray = new HashMap<>();
@@ -456,6 +459,7 @@ public class DownloadController extends BaseController implements NotificationCe
         videoDownloadQueue.clear();
         downloadQueueKeys.clear();
         downloadQueuePairs.clear();
+        loadingFileMessagesObservers.clear();
         typingTimes.clear();
     }
 
@@ -1285,9 +1289,10 @@ public class DownloadController extends BaseController implements NotificationCe
         }
         arrayList.add(new WeakReference<>(observer));
         if (messageObject != null) {
-            ArrayList<MessageObject> messageObjects = loadingFileMessagesObservers.get(fileName);
+            Set<MessageObject> messageObjects = loadingFileMessagesObservers.get(fileName);
             if (messageObjects == null) {
-                messageObjects = new ArrayList<>();
+                loadingFileMessagesObservers.values().removeIf(Set::isEmpty);
+                messageObjects = Collections.newSetFromMap(new WeakHashMap<>());
                 loadingFileMessagesObservers.put(fileName, messageObjects);
             }
             messageObjects.add(messageObject);
@@ -1358,10 +1363,9 @@ public class DownloadController extends BaseController implements NotificationCe
         } else if (id == NotificationCenter.fileLoaded || id == NotificationCenter.httpFileDidLoad) {
             listenerInProgress = true;
             String fileName = (String) args[0];
-            ArrayList<MessageObject> messageObjects = loadingFileMessagesObservers.get(fileName);
+            Set<MessageObject> messageObjects = loadingFileMessagesObservers.get(fileName);
             if (messageObjects != null) {
-                for (int a = 0, size = messageObjects.size(); a < size; a++) {
-                    MessageObject messageObject = messageObjects.get(a);
+                for (MessageObject messageObject : messageObjects) {
                     messageObject.mediaExists = true;
                 }
                 loadingFileMessagesObservers.remove(fileName);
@@ -1511,11 +1515,13 @@ public class DownloadController extends BaseController implements NotificationCe
             if (!contains) {
                 downloadingFiles.add(0, parentObject);
                 getMessagesStorage().getStorageQueue().postRunnable(() -> {
+                    NativeByteBuffer data = null;
+                    SQLitePreparedStatement state = null;
                     try {
-                        NativeByteBuffer data = new NativeByteBuffer(parentObject.messageOwner.getObjectSize());
+                        data = new NativeByteBuffer(parentObject.messageOwner.getObjectSize());
                         parentObject.messageOwner.serializeToStream(data);
 
-                        SQLitePreparedStatement state = getMessagesStorage().getDatabase().executeFast("REPLACE INTO downloading_documents VALUES(?, ?, ?, ?, ?)");
+                        state = getMessagesStorage().getDatabase().executeFast("REPLACE INTO downloading_documents VALUES(?, ?, ?, ?, ?)");
                         state.bindByteBuffer(1, data);
                         state.bindInteger(2, parentObject.getDownloadDocument().dc_id);
                         state.bindLong(3, parentObject.getDownloadDocument().id);
@@ -1523,10 +1529,15 @@ public class DownloadController extends BaseController implements NotificationCe
                         state.bindLong(5, System.currentTimeMillis());
 
                         state.step();
-                        state.dispose();
-                        data.reuse();
                     } catch (Exception e) {
                         FileLog.e(e);
+                    } finally {
+                        if (state != null) {
+                            state.dispose();
+                        }
+                        if (data != null) {
+                            data.reuse();
+                        }
                     }
                 });
             }
@@ -1653,30 +1664,37 @@ public class DownloadController extends BaseController implements NotificationCe
             ArrayList<MessageObject> downloadingMessages = new ArrayList<>();
             ArrayList<MessageObject> recentlyDownloadedMessages = new ArrayList<>();
             ArrayList<MessageObject> newMessages = new ArrayList<>();
+            SQLiteCursor cursor2 = null;
             try {
                 getMessagesStorage().getDatabase().executeFast("DELETE FROM downloading_documents WHERE state = 1 AND rowid NOT IN (SELECT rowid FROM downloading_documents WHERE state = 1 ORDER BY date DESC LIMIT 100)").stepThis().dispose();
-                SQLiteCursor cursor2 = getMessagesStorage().getDatabase().queryFinalized("SELECT data, state FROM downloading_documents ORDER BY date DESC");
+                cursor2 = getMessagesStorage().getDatabase().queryFinalized("SELECT data, state FROM downloading_documents ORDER BY date DESC");
                 while (cursor2.next()) {
                     NativeByteBuffer data = cursor2.byteBufferValue(0);
                     int state = cursor2.intValue(1);
                     if (data != null) {
-                        TLRPC.Message message = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
-                        if (message != null) {
-                            message.readAttachPath(data, UserConfig.getInstance(currentAccount).clientUserId);
-                            MessageObject messageObject = new MessageObject(currentAccount, message, false, false);
-                            newMessages.add(messageObject);
-                            if (state == 0) {
-                                downloadingMessages.add(messageObject);
-                            } else {
-                                recentlyDownloadedMessages.add(messageObject);
+                        try {
+                            TLRPC.Message message = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+                            if (message != null) {
+                                message.readAttachPath(data, UserConfig.getInstance(currentAccount).clientUserId);
+                                MessageObject messageObject = new MessageObject(currentAccount, message, false, false);
+                                newMessages.add(messageObject);
+                                if (state == 0) {
+                                    downloadingMessages.add(messageObject);
+                                } else {
+                                    recentlyDownloadedMessages.add(messageObject);
+                                }
                             }
+                        } finally {
+                            data.reuse();
                         }
-                        data.reuse();
                     }
                 }
-                cursor2.dispose();
             } catch (Exception e) {
                 FileLog.e(e);
+            } finally {
+                if (cursor2 != null) {
+                    cursor2.dispose();
+                }
             }
 
             getFileLoader().checkMediaExistance(downloadingMessages);

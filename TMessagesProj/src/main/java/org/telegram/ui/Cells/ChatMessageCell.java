@@ -6049,6 +6049,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             getDelegate().getTextSelectionHelper().onChatMessageCellDetached(this);
         }
 
+        if (botKeyboard != null) {
+            botKeyboard.detachButtons(botButtons);
+        }
         transitionParams.onDetach();
         if (MediaController.getInstance().isPlayingMessage(currentMessageObject)) {
             Theme.getCurrentAudiVisualizerDrawable().setParentView(null);
@@ -6197,6 +6200,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         }
         if (groupMedia != null) {
             groupMedia.onAttachedToWindow();
+        }
+        if (botKeyboard != null) {
+            botKeyboard.attachButtons(botButtons);
         }
         updateFlagSecure();
 

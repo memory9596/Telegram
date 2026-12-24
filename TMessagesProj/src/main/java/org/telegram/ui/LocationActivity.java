@@ -309,6 +309,7 @@ public class LocationActivity extends BaseFragment implements NotificationCenter
     }
 
     private SharedMediaLayout sharedMediaLayout;
+    private SharedMediaLayout.SharedMediaPreloader sharedMediaPreloader;
     private GraySectionCell sharedMediaHeader;
     private TL_stories.MediaArea searchStoriesArea;
 
@@ -367,6 +368,13 @@ public class LocationActivity extends BaseFragment implements NotificationCenter
         }
         if (searchAdapter != null) {
             searchAdapter.destroy();
+        }
+        if (sharedMediaLayout != null) {
+            sharedMediaLayout.onDestroy();
+        }
+        if (sharedMediaPreloader != null) {
+            sharedMediaPreloader.onDestroy(this);
+            sharedMediaPreloader = null;
         }
         if (updateRunnable != null) {
             AndroidUtilities.cancelRunOnUIThread(updateRunnable);
@@ -813,8 +821,15 @@ public class LocationActivity extends BaseFragment implements NotificationCenter
         });
         listView.setLayoutManager(layoutManager = new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
         if (searchStoriesArea != null) {
+            if (sharedMediaLayout != null) {
+                sharedMediaLayout.onDestroy();
+            }
+            if (sharedMediaPreloader != null) {
+                sharedMediaPreloader.onDestroy(this);
+            }
+            sharedMediaPreloader = new SharedMediaLayout.SharedMediaPreloader(this);
             sharedMediaHeader = new GraySectionCell(context, resourceProvider);
-            sharedMediaLayout = new SharedMediaLayout(context, 0, new SharedMediaLayout.SharedMediaPreloader(this), 0, null, null, null, SharedMediaLayout.TAB_STORIES, 0, this, new SharedMediaLayout.Delegate() {
+            sharedMediaLayout = new SharedMediaLayout(context, 0, sharedMediaPreloader, 0, null, null, null, SharedMediaLayout.TAB_STORIES, 0, this, new SharedMediaLayout.Delegate() {
                 @Override
                 public void scrollToSharedMedia() {
 

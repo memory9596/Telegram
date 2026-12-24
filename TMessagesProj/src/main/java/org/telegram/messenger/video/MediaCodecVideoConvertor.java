@@ -118,6 +118,7 @@ public class MediaCodecVideoConvertor {
         MediaCodec decoder = null;
         InputSurface inputSurface = null;
         OutputSurface outputSurface = null;
+        AudioRecoder audioRecoder = null;
         MediaCodec.BufferInfo info = null;
         try {
             info = new MediaCodec.BufferInfo();
@@ -127,7 +128,6 @@ public class MediaCodecVideoConvertor {
             int prependHeaderSize = 0;
             endPresentationTime = duration * 1000;
             checkConversionCanceled();
-            AudioRecoder audioRecoder = null;
 
             if (isPhoto) {
                 try {
@@ -353,6 +353,7 @@ public class MediaCodecVideoConvertor {
                 }
                 if (audioRecoder != null) {
                     audioRecoder.release();
+                    audioRecoder = null;
                 }
                 checkConversionCanceled();
             } else {
@@ -919,6 +920,7 @@ public class MediaCodecVideoConvertor {
                     }
                     if (audioRecoder != null) {
                         audioRecoder.release();
+                        audioRecoder = null;
                     }
                     checkConversionCanceled();
                 } else {
@@ -973,6 +975,10 @@ public class MediaCodecVideoConvertor {
                 } catch (Exception ignore) {
                 }
                 inputSurface = null;
+            }
+            if (audioRecoder != null) {
+                audioRecoder.release();
+                audioRecoder = null;
             }
         }
 
@@ -1259,8 +1265,11 @@ public class MediaCodecVideoConvertor {
 
         public void finishMovie() throws Exception {
             if (mediaMuxer != null) {
-                mediaMuxer.stop();
-                mediaMuxer.release();
+                try {
+                    mediaMuxer.stop();
+                } finally {
+                    mediaMuxer.release();
+                }
             } else if (mp4Builder != null) {
                 mp4Builder.finishMovie();
             }

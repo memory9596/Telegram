@@ -7172,6 +7172,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             debugThemeReceiver = null;
         }
 
+        if (staticInstanceForAlerts == this) {
+            staticInstanceForAlerts = null;
+        }
         if (activeInstanceCount == 0) {
             onDestroyStaticResources();
         }

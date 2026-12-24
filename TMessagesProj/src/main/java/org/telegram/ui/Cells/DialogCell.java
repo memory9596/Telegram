@@ -6475,12 +6475,23 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             }
         }
 
+        private void releaseAvatarSpans() {
+            if (avatarSpans != null) {
+                for (AvatarSpan span : avatarSpans.values()) {
+                    if (span != null) {
+                        span.setParent(null);
+                    }
+                }
+                avatarSpans = null;
+            }
+        }
+
         private void formatTopicsNames(int currentAccount, MessageObject message, TLRPC.Chat chat) {
             int messageId = message == null || chat == null ? 0 : message.getId();
             if (lastMessageId == messageId && !isLoadingState) {
                 return;
             }
-            avatarSpans = null;
+            releaseAvatarSpans();
             topMessageTopicStartIndex = 0;
             topMessageTopicEndIndex = 0;
             lastTopicMessageUnread = false;
