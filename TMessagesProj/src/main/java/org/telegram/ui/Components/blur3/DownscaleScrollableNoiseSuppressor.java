@@ -41,20 +41,29 @@ public class DownscaleScrollableNoiseSuppressor {
         k = isLiquidGlassEnabled || allowNoiseSuppress ? 1 : 8; // 1
 
         this.allowNoiseSuppress = allowNoiseSuppress;
-        resultRenderNodes = new RenderNode[isLiquidGlassEnabled || !simpleMode ? 2 : 1];
-        for (int a = 0; a < resultRenderNodes.length; a++) {
-            resultRenderNodes[a] = new RenderNode(null);
-        }
     }
 
     public static final int DRAW_GLASS = -2;
     public static final int DRAW_FROSTED_GLASS = -3;
     public static final int DRAW_FROSTED_GLASS_NO_SATURATION = -4;
 
+    private void ensureResultRenderNodes() {
+        if (resultRenderNodes == null) {
+            resultRenderNodes = new RenderNode[isLiquidGlassEnabled || !simpleMode ? 2 : 1];
+            for (int a = 0; a < resultRenderNodes.length; a++) {
+                resultRenderNodes[a] = new RenderNode(null);
+            }
+        }
+        if (lastResultWidth > 0 && lastResultHeight > 0) {
+            invalidateResultRenderNodes(lastResultWidth, lastResultHeight);
+        }
+    }
+
     public void draw(Canvas canvas, int index) {
         if (!canvas.isHardwareAccelerated()) {
             throw new IllegalStateException();
         }
+        ensureResultRenderNodes();
 
         if (!isLiquidGlassEnabled && simpleMode) {
             canvas.drawRenderNode(resultRenderNodes[0]);
@@ -115,7 +124,7 @@ public class DownscaleScrollableNoiseSuppressor {
     }
 
     public class DownscaledRenderNode {
-        private final RenderNode renderNodeOriginalWithOffset = new RenderNode(null);
+        private final @Nullable RenderNode renderNodeOriginalWithOffset;
         private final RenderNode[] renderNodeDownsampled;
         private final RenderNode[] renderNodeRestored;
         private final boolean simpleMode;
@@ -128,6 +137,7 @@ public class DownscaleScrollableNoiseSuppressor {
         }
 
         public DownscaledRenderNode(String name, int subeffects, boolean simpleModeNotAllowed) {
+            renderNodeOriginalWithOffset = allowNoiseSuppress ? new RenderNode(null) : null;
             renderNodeDownsampled = new RenderNode[1 + subeffects];
             for (int a = 0; a < (subeffects + 1); a++) {
                 renderNodeDownsampled[a] = new RenderNode(name + "_down_" + subeffects);
@@ -189,6 +199,8 @@ public class DownscaleScrollableNoiseSuppressor {
 
             Canvas canvas;
 
+            // The optional offset node is only needed for the subpixel scroll stabilization path.
+            final RenderNode inputRenderNode = renderNodeOriginalWithOffset != null ? renderNodeOriginalWithOffset : renderNode;
             long hash = 0;
             hash = MediaDataController.calcHash(hash, renderNode.getUniqueId());
             hash = MediaDataController.calcHash(hash, downsampledWidth);
@@ -196,14 +208,10 @@ public class DownscaleScrollableNoiseSuppressor {
             hash = MediaDataController.calcHash(hash, originalWidth);
             hash = MediaDataController.calcHash(hash, originalHeight);
 
-            boolean ignoreHashCheck = !renderNodeOriginalWithOffset.hasDisplayList()
-                || !renderNodeDownsampled[0].hasDisplayList();
-
-            for (int a = 0; a < renderNodeDownsampled.length; a++) {
-                ignoreHashCheck |= !renderNodeDownsampled[a].hasDisplayList();
-                if (!simpleMode) {
-                    ignoreHashCheck |= !renderNodeRestored[a].hasDisplayList();
-                }
+            boolean ignoreHashCheck = !inputRenderNode.hasDisplayList();
+            for (int a = 0; !ignoreHashCheck && a < renderNodeDownsampled.length; a++) {
+                ignoreHashCheck = !renderNodeDownsampled[a].hasDisplayList()
+                    || (!simpleMode && !renderNodeRestored[a].hasDisplayList());
             }
 
             if (lastHash == hash && !ignoreHashCheck) {
@@ -211,16 +219,12 @@ public class DownscaleScrollableNoiseSuppressor {
             }
             lastHash = hash;
 
-            renderNodeOriginalWithOffset.setPosition(0, 0, originalWidth, originalHeight);
-            canvas = renderNodeOriginalWithOffset.beginRecording(originalWidth, originalHeight);
-            canvas.drawRenderNode(renderNode);
-            renderNodeOriginalWithOffset.endRecording();
-
-            renderNodeDownsampled[0].setPosition(0, 0, downsampledWidth, downsampledHeight);
-            canvas = renderNodeDownsampled[0].beginRecording(downsampledWidth, downsampledHeight);
-            canvas.scale(scaleX, scaleY);
-            canvas.drawRenderNode(renderNodeOriginalWithOffset);
-            renderNodeDownsampled[0].endRecording();
+            if (renderNodeOriginalWithOffset != null) {
+                renderNodeOriginalWithOffset.setPosition(0, 0, originalWidth, originalHeight);
+                canvas = renderNodeOriginalWithOffset.beginRecording(originalWidth, originalHeight);
+                canvas.drawRenderNode(renderNode);
+                renderNodeOriginalWithOffset.endRecording();
+            }
 
             for (int a = 0; a < renderNodeDownsampled.length; a++) {
                 renderNodeDownsampled[a].setPosition(0, 0, downsampledWidth, downsampledHeight);
@@ -229,7 +233,7 @@ public class DownscaleScrollableNoiseSuppressor {
                     canvas.drawRenderNode(renderNodeDownsampled[0]);
                 } else {
                     canvas.scale(scaleX, scaleY);
-                    canvas.drawRenderNode(renderNodeOriginalWithOffset);
+                    canvas.drawRenderNode(inputRenderNode);
                 }
                 renderNodeDownsampled[a].endRecording();
 
@@ -257,7 +261,7 @@ public class DownscaleScrollableNoiseSuppressor {
             scrollX = scaleX >= 2 ? ((scrollX + dx) % scaleX) : 0;
             scrollY = scaleY >= 2 ? ((scrollY + dy) % scaleY) : 0;
 
-            if (allowNoiseSuppress) {
+            if (renderNodeOriginalWithOffset != null) {
                 renderNodeOriginalWithOffset.setTranslationX(scrollX);
                 renderNodeOriginalWithOffset.setTranslationY(scrollY);
 
@@ -266,6 +270,22 @@ public class DownscaleScrollableNoiseSuppressor {
                     renderNode.setTranslationY(-scrollY);
                 }
             }
+        }
+
+        void destroy() {
+            if (renderNodeOriginalWithOffset != null) {
+                renderNodeOriginalWithOffset.discardDisplayList();
+            }
+            for (int a = 0; a < renderNodeDownsampled.length; a++) {
+                renderNodeDownsampled[a].setRenderEffect(null);
+                renderNodeDownsampled[a].discardDisplayList();
+            }
+            if (!simpleMode) {
+                for (int a = 0; a < renderNodeRestored.length; a++) {
+                    renderNodeRestored[a].discardDisplayList();
+                }
+            }
+            lastHash = 0;
         }
     }
 
@@ -294,6 +314,9 @@ public class DownscaleScrollableNoiseSuppressor {
 
 
     public void onScrolled(float dx, float dy) {
+        if (!allowNoiseSuppress) {
+            return;
+        }
         for (int a = 0; a < rectRenderNodesCount; a++) {
             final SourcePart sourcePart = rectRenderNodes.get(a);
             sourcePart.renderNodesForBlur.onScrolled(dx, dy);
@@ -309,11 +332,17 @@ public class DownscaleScrollableNoiseSuppressor {
      * Glass Mode: [0] - weak blur, saturation up.      [1] - strong blur, saturation up
      * Blur Mode:  [0] - strong blur, no color matrix.  [1] - strong blur, saturation up
      * */
-    private final RenderNode[] resultRenderNodes;
+    private @Nullable RenderNode[] resultRenderNodes;
+    private int lastResultWidth, lastResultHeight;
 
     long lastHash;
 
     private boolean invalidateResultRenderNodes(int width, int height) {
+        lastResultWidth = width;
+        lastResultHeight = height;
+        if (resultRenderNodes == null) {
+            return false;
+        }
         boolean ignoreHashCheck = false;
         long hash = 0;
 
@@ -469,6 +498,33 @@ public class DownscaleScrollableNoiseSuppressor {
                 renderNodesForBlur.invalidateRenderNodes(renderNode);
             }
         }
+
+        void destroy() {
+            renderNode.discardDisplayList();
+            if (renderNodesForGlass != null) {
+                renderNodesForGlass.destroy();
+            }
+            if (renderNodesForBlur != null) {
+                renderNodesForBlur.destroy();
+            }
+            lastHash = 0;
+        }
+    }
+
+    public void destroy() {
+        if (resultRenderNodes != null) {
+            for (int a = 0; a < resultRenderNodes.length; a++) {
+                resultRenderNodes[a].discardDisplayList();
+            }
+        }
+        for (int a = 0, N = rectRenderNodes.size(); a < N; a++) {
+            rectRenderNodes.get(a).destroy();
+        }
+        rectRenderNodes.clear();
+        rectRenderNodesCount = 0;
+        lastHash = 0;
+        lastResultWidth = 0;
+        lastResultHeight = 0;
     }
 
     private static int roundDown(float value, int N) {

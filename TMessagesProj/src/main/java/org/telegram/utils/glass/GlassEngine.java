@@ -3,6 +3,7 @@ package org.telegram.utils.glass;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Build;
+import android.os.SystemClock;
 import android.os.Trace;
 import android.view.View;
 import android.view.ViewParent;
@@ -111,7 +112,6 @@ public class GlassEngine {
     private long scrollGenerationId;
     private long scrollEdgesGenerationId;
     private long otherGenerationId;
-    private boolean themedInvalidated;
 
     private int scrollEdgesCount;
     private int scrollOffsetX;
@@ -189,18 +189,36 @@ public class GlassEngine {
         recyclerListView.addOnChildAttachStateChangeListener(new RecyclerView.OnChildAttachStateChangeListener() {
             @Override
             public void onChildViewAttachedToWindow(@NonNull View view) {
-                otherGenerationId++;
+                if (recyclerListView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {
+                    scrollGenerationId++;
+                } else {
+                    otherGenerationId++;
+                }
             }
 
             @Override
             public void onChildViewDetachedFromWindow(@NonNull View view) {
-                otherGenerationId++;
+                if (recyclerListView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {
+                    scrollGenerationId++;
+                } else {
+                    otherGenerationId++;
+                }
             }
         });
         recyclerListView.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
-                scrollGenerationId++;
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    if (scrollCaptureDeferred) {
+                        scrollIdleFlushRequested = true;
+                        scrollGenerationId++;
+                        if (rootView != null) {
+                            rootView.invalidate();
+                        }
+                    }
+                } else {
+                    scrollGenerationId++;
+                }
             }
 
             @Override
@@ -319,10 +337,30 @@ public class GlassEngine {
     private long lastThemeGenerationId;
     private long lastGlassSettingsGenerationId;
 
+    private int scrollCaptureMinPixelStep;
+    private long scrollCaptureMinIntervalMs;
+    private int lastCapturedScrollOffsetX;
+    private int lastCapturedScrollOffsetY;
+    private long lastScrollCaptureUptimeMs;
+    private boolean scrollCaptureDeferred;
+    private boolean scrollIdleFlushRequested;
+
+    /**
+     * Paces scroll-only glass recaptures by physical pixel displacement and wall-clock interval so
+     * high refresh rates (120/165 Hz) do not re-blur downsampled glass layers on every 1 px tick.
+     */
+    public void setScrollCapturePacing(int minPixelStep, long minIntervalMs) {
+        scrollCaptureMinPixelStep = Math.max(0, minPixelStep);
+        scrollCaptureMinIntervalMs = Math.max(0L, minIntervalMs);
+    }
+
 
     private int onDrawUpdateFlags;
 
     private void onDraw() {
+        if (rootView == null || !rootView.isShown()) {
+            return;
+        }
         int flags = 0;
         if (lastGlassSettingsGenerationId != glassSettingsGenerationId) {
             lastGlassSettingsGenerationId = glassSettingsGenerationId;
@@ -372,6 +410,9 @@ public class GlassEngine {
     }
 
     private void onPostDraw() {
+        if (rootView == null || !rootView.isShown()) {
+            return;
+        }
         Trace.beginSection("G.CheckPositions");
         hasInvalidatedDrawables = false;
         final boolean hasInvalidatedPositionsOrVisibility = checkDrawablePositionsIfNeeded();
@@ -417,10 +458,31 @@ public class GlassEngine {
         if (lastScrollGenerationId != scrollGenerationId) {
             lastScrollGenerationId = scrollGenerationId;
             flags |= FLAG_INVALIDATED_SCROLL;
+        } else if (scrollCaptureDeferred && flags == 0) {
+            flags |= FLAG_INVALIDATED_SCROLL;
+        }
+
+        if (flags == FLAG_INVALIDATED_SCROLL && !scrollIdleFlushRequested
+                && (scrollCaptureMinPixelStep > 0 || scrollCaptureMinIntervalMs > 0)) {
+            final long now = SystemClock.uptimeMillis();
+            final boolean movedEnough = scrollCaptureMinPixelStep <= 0
+                || Math.abs(scrollOffsetX - lastCapturedScrollOffsetX) >= scrollCaptureMinPixelStep
+                || Math.abs(scrollOffsetY - lastCapturedScrollOffsetY) >= scrollCaptureMinPixelStep;
+            final boolean intervalElapsed = scrollCaptureMinIntervalMs <= 0
+                || (now - lastScrollCaptureUptimeMs) >= scrollCaptureMinIntervalMs;
+            if (!movedEnough || !intervalElapsed) {
+                scrollCaptureDeferred = true;
+                flags = 0;
+            }
         }
 
         if (flags != 0 || hasInvalidatedDrawables) {
             if (flags != 0) {
+                lastCapturedScrollOffsetX = scrollOffsetX;
+                lastCapturedScrollOffsetY = scrollOffsetY;
+                lastScrollCaptureUptimeMs = SystemClock.uptimeMillis();
+                scrollCaptureDeferred = false;
+                scrollIdleFlushRequested = false;
                 Trace.beginSection("G.Listeners");
                 if (glassInvalidationListener != null) {
                     glassInvalidationListener.onGlassInvalidated(flags);
@@ -514,14 +576,6 @@ public class GlassEngine {
                 invalidated = true;
             }
 
-            tmpPositionRect.set(state.drawableBoundsRelativeRoot);
-            tmpPositionRect.inset(-state.drawable.getOutsetX(), -state.drawable.getOutsetY());
-            if (!state.drawableBoundsRelativeRootWithOutset.equals(tmpPositionRect)) {
-                state.drawableBoundsRelativeRootWithOutset.set(tmpPositionRect);
-                state.invalidated = true;
-                invalidated = true;
-            }
-
             // what is captured: the bounds with the area the glass may still grow to
             tmpPositionRect.set(state.drawableBoundsRelativeRoot);
             if (state.drawable.getReservedBounds(tmpReservedRect)) {
@@ -611,7 +665,6 @@ public class GlassEngine {
         private final RectF viewPositionRelativeRoot = new RectF();
         private final RectF drawableBoundsRelativeView = new RectF();
         private final RectF drawableBoundsRelativeRoot = new RectF();
-        private final RectF drawableBoundsRelativeRootWithOutset = new RectF();
         private final RectF captureBoundsRelativeRootWithOutset = new RectF();
         private boolean invalidated;
         private boolean visible;

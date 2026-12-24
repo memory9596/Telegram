@@ -56,9 +56,10 @@ public class GlassFadeBlurredDrawable extends GlassDrawable {
 
     private final GlassSource source;
     @Nullable private final GlassFadeDownsampledSource downsampledSource;
+    private final SourceType sourceType;
     private boolean inefficientRenderPathsAllowed;
-    private final Impl blurredImpl;
-    private final Impl overlayOnlyImpl;
+    private @Nullable Impl blurredImpl;
+    private @Nullable Impl overlayOnlyImpl;
     private Impl impl;
 
     private boolean shaderDirty = true;
@@ -74,24 +75,32 @@ public class GlassFadeBlurredDrawable extends GlassDrawable {
         this.source = source;
         downsampledSource = source instanceof GlassFadeDownsampledSource
                 ? (GlassFadeDownsampledSource) source : null;
-
-        final SourceType sourceType = resolveSourceType(source);
-        if (sourceType == SourceType.OVERLAY_ONLY) {
-            final Impl overlayImpl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-                    ? new ImplOverlayOnly() : new ImplLegacy(false);
-            blurredImpl = overlayImpl;
-            overlayOnlyImpl = overlayImpl;
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            blurredImpl = new ImplSdk33();
-            overlayOnlyImpl = new ImplOverlayOnly();
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            blurredImpl = new ImplSdk31();
-            overlayOnlyImpl = new ImplOverlayOnly();
-        } else {
-            blurredImpl = new ImplLegacy(true);
-            overlayOnlyImpl = new ImplLegacy(false);
-        }
+        sourceType = resolveSourceType(source);
         onGlassSettingsChanged(getGlassSettings());
+    }
+
+    private Impl getOverlayOnlyImpl() {
+        if (overlayOnlyImpl == null) {
+            overlayOnlyImpl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? new ImplOverlayOnly() : new ImplLegacy(false);
+        }
+        return overlayOnlyImpl;
+    }
+
+    private Impl getBlurredImpl() {
+        if (sourceType == SourceType.OVERLAY_ONLY) {
+            return getOverlayOnlyImpl();
+        }
+        if (blurredImpl == null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                blurredImpl = new ImplSdk33();
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                blurredImpl = new ImplSdk31();
+            } else {
+                blurredImpl = new ImplLegacy(true);
+            }
+        }
+        return blurredImpl;
     }
 
     private static SourceType resolveSourceType(@NonNull GlassSource source) {
@@ -194,14 +203,15 @@ public class GlassFadeBlurredDrawable extends GlassDrawable {
 
     @Override
     protected void onGlassSettingsChanged(GlassSettings glassSettings) {
-        final Impl newImpl = glassSettings.isBlurEnabled ? blurredImpl : overlayOnlyImpl;
+        final boolean useOverlayOnly = !glassSettings.isBlurEnabled || sourceType == SourceType.OVERLAY_ONLY;
+        final Impl newImpl = useOverlayOnly ? getOverlayOnlyImpl() : getBlurredImpl();
         if (impl != newImpl) {
             if (impl != null) {
                 impl.discard();
             }
             impl = newImpl;
             impl.setAlpha(getAlpha() / 255f);
-            if (impl == overlayOnlyImpl) {
+            if (useOverlayOnly) {
                 overlayOnlyDirty = true;
             } else {
                 shaderDirty = true;
@@ -627,6 +637,7 @@ public class GlassFadeBlurredDrawable extends GlassDrawable {
         private RenderEffect[] effectPool;
         private float[] effectPoolOffsetX;
         private float[] effectPoolOffsetY;
+        private RenderEffect appliedEffect;
 
         @Override
         void setAlpha(float alpha) {
@@ -728,7 +739,9 @@ public class GlassFadeBlurredDrawable extends GlassDrawable {
             }
             contentNode.endRecording();
 
-            contentNode.setRenderEffect(effect);
+            if (appliedEffect != effect) {
+                contentNode.setRenderEffect(appliedEffect = effect);
+            }
             shaderDirty = false;
         }
 

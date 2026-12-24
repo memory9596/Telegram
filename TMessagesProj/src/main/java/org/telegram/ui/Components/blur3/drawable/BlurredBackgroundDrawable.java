@@ -128,6 +128,16 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
     }
 
     public BlurredBackgroundDrawable setRadius(float radius) {
+        if (boundProps.radii[0] == radius && boundProps.radii[1] == radius
+                && boundProps.radii[2] == radius && boundProps.radii[3] == radius
+                && boundProps.radii[4] == radius && boundProps.radii[5] == radius
+                && boundProps.radii[6] == radius && boundProps.radii[7] == radius
+                && boundProps.shaderRadii[0] == radius && boundProps.shaderRadii[1] == radius
+                && boundProps.shaderRadii[2] == radius && boundProps.shaderRadii[3] == radius
+                && boundProps.shaderRadii[4] == radius && boundProps.shaderRadii[5] == radius
+                && boundProps.shaderRadii[6] == radius && boundProps.shaderRadii[7] == radius) {
+            return this;
+        }
         Arrays.fill(boundProps.radii, radius);
         Arrays.fill(boundProps.shaderRadii, radius);
         boundProps.build();
@@ -137,6 +147,12 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
     }
 
     public BlurredBackgroundDrawable setRadius(float topLeft, float topRight, float bottomRight, float bottomLeft) {
+        if (boundProps.radii[0] == topLeft && boundProps.radii[1] == topLeft
+                && boundProps.radii[2] == topRight && boundProps.radii[3] == topRight
+                && boundProps.radii[4] == bottomRight && boundProps.radii[5] == bottomRight
+                && boundProps.radii[6] == bottomLeft && boundProps.radii[7] == bottomLeft) {
+            return this;
+        }
         boundProps.radii[0] = boundProps.radii[1] = topLeft;
         boundProps.radii[2] = boundProps.radii[3] = topRight;
         boundProps.radii[4] = boundProps.radii[5] = bottomRight;
@@ -148,10 +164,22 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
     }
 
     public void setRadius(float topLeft, float topRight, float bottomRight, float bottomLeft, boolean forceBottomZero) {
+        final float bRight = forceBottomZero ? 0 : bottomRight;
+        final float bLeft = forceBottomZero ? 0 : bottomLeft;
+        if (boundProps.radii[0] == topLeft && boundProps.radii[1] == topLeft
+                && boundProps.radii[2] == topRight && boundProps.radii[3] == topRight
+                && boundProps.radii[4] == bRight && boundProps.radii[5] == bRight
+                && boundProps.radii[6] == bLeft && boundProps.radii[7] == bLeft
+                && boundProps.shaderRadii[0] == topLeft && boundProps.shaderRadii[1] == topLeft
+                && boundProps.shaderRadii[2] == topRight && boundProps.shaderRadii[3] == topRight
+                && boundProps.shaderRadii[4] == bottomRight && boundProps.shaderRadii[5] == bottomRight
+                && boundProps.shaderRadii[6] == bottomLeft && boundProps.shaderRadii[7] == bottomLeft) {
+            return;
+        }
         boundProps.radii[0] = boundProps.radii[1] = topLeft;
         boundProps.radii[2] = boundProps.radii[3] = topRight;
-        boundProps.radii[4] = boundProps.radii[5] = forceBottomZero ? 0 : bottomRight;
-        boundProps.radii[6] = boundProps.radii[7] = forceBottomZero ? 0 : bottomLeft;
+        boundProps.radii[4] = boundProps.radii[5] = bRight;
+        boundProps.radii[6] = boundProps.radii[7] = bLeft;
         boundProps.shaderRadii[0] = boundProps.shaderRadii[1] = topLeft;
         boundProps.shaderRadii[2] = boundProps.shaderRadii[3] = topRight;
         boundProps.shaderRadii[4] = boundProps.shaderRadii[5] = bottomRight;
@@ -162,12 +190,18 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
     }
 
     public BlurredBackgroundDrawable setThickness(int thickness) {
+        if (boundProps.liquidThickness == thickness) {
+            return this;
+        }
         boundProps.liquidThickness = thickness;
         onBoundPropsChanged();
         return this;
     }
 
     public void setIntensity(float intensity) {
+        if (boundProps.liquidIntensity == intensity) {
+            return;
+        }
         boundProps.liquidIntensity = intensity;
         onBoundPropsChanged();
     }
@@ -845,11 +879,18 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
     private GlassSource resolvedFor;
     private boolean resolvedOpaque;
 
-    private final ImplColor colorImpl = new ImplColor();
+    private ImplColor colorImpl;
     private ImplBitmap bitmapImpl;
     private ImplCanvas canvasImpl;
     // typed as Impl: the render node one is only loaded on Android 10+
     private Impl renderNodeImpl;
+
+    private ImplColor getColorImpl() {
+        if (colorImpl == null) {
+            colorImpl = new ImplColor();
+        }
+        return colorImpl;
+    }
 
     /**
      * The implementation for the source as it is now: a wrapped source may change, a tint may become opaque (the glass
@@ -896,7 +937,7 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
     private Impl directImpl(GlassSource source) {
         source = unwrap(source);
         if (Color.alpha(backgroundColor) == 255 || source instanceof GlassSourceColor) {
-            return colorImpl;
+            return getColorImpl();
         }
         if (source instanceof GlassSourceBitmap) {
             if (bitmapImpl == null) {
@@ -919,11 +960,23 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
         return impl;
     }
 
+    public void destroy() {
+        if (renderNodeImpl != null) {
+            renderNodeImpl.destroy();
+        } else if (impl != null) {
+            impl.discard();
+        }
+    }
+
     private abstract static class Impl {
         abstract void draw(Canvas canvas, GlassSource source);
 
         void discard() {
 
+        }
+
+        void destroy() {
+            discard();
         }
 
         /* The render node implementation's own */
@@ -1067,7 +1120,7 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
             }
 
             if (Color.alpha(shadowColor) > 0) {
-                colorImpl.drawFill(canvas, 0);
+                getColorImpl().drawFill(canvas, 0);
             }
 
             if (bitmapShader != null && newBitmap != null && !newBitmap.isRecycled() && alpha > 0) {
@@ -1234,6 +1287,13 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
         @Override
         void record() {
             invalidated = false;
+            if (Color.alpha(backgroundColor) == 255) {
+                // nothing shows through an opaque tint (the glass without blur)
+                Canvas c = renderNode.beginRecording();
+                c.drawColor(backgroundColor);
+                renderNode.endRecording();
+                return;
+            }
             final Rect b = boundProps.boundsWithPadding;
             final float sL = b.left + getSourceOffsetX();
             final float sT = b.top + getSourceOffsetY();
@@ -1247,9 +1307,11 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
                 final GlassFadeBlurredDrawable.GlassFadeDownsampledSource downsampled = (GlassFadeBlurredDrawable.GlassFadeDownsampledSource) source;
                 originX = GlassFadeBlurredDrawable.alignDownsampleOrigin(sL, downsampled.getDownsampleOffsetX(), downsample) - downsample;
                 originY = GlassFadeBlurredDrawable.alignDownsampleOrigin(sT, downsampled.getDownsampleOffsetY(), downsample) - downsample;
-                renderNodeFill.setPosition(0, 0,
-                    (int) Math.ceil((sR - originX) / downsample) + 1,
-                    (int) Math.ceil((sB - originY) / downsample) + 1);
+                // Keep a constant upper-bound FBO size for the drawable bounds so sub-grid translation
+                // does not flip-flop scratch RenderTarget dimensions in Skia's GPU cache every frame.
+                final int fillW = (b.width() + downsample - 1) / downsample + 3;
+                final int fillH = (b.height() + downsample - 1) / downsample + 3;
+                renderNodeFill.setPosition(0, 0, fillW, fillH);
             } else {
                 originX = sL;
                 originY = sT;
@@ -1306,14 +1368,9 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
             renderNodeFill.endRecording();
 
             c = renderNode.beginRecording();
-            if (Color.alpha(backgroundColor) == 255) {
-                // nothing shows through an opaque tint (the glass without blur)
+            c.drawRenderNode(renderNodeFill);
+            if (liquidGlassEffect == null && Color.alpha(backgroundColor) != 0) {
                 c.drawColor(backgroundColor);
-            } else {
-                c.drawRenderNode(renderNodeFill);
-                if (liquidGlassEffect == null && Color.alpha(backgroundColor) != 0) {
-                    c.drawColor(backgroundColor);
-                }
             }
             renderNode.endRecording();
         }
@@ -1350,6 +1407,15 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
             renderNode.discardDisplayList();
             renderNodeFill.discardDisplayList();
             invalidated = true;
+        }
+
+        @Override
+        void destroy() {
+            discard();
+            if (Build.VERSION.SDK_INT >= 31) {
+                renderNodeFill.setRenderEffect(null);
+            }
+            liquidGlassEffect = null;
         }
     }
 }
