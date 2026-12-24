@@ -424,10 +424,13 @@ public class ConnectionsManager extends BaseController {
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("send request " + object + " with token = " + requestToken);
         }
+        NativeByteBuffer buffer = null;
+        boolean resourcesFreed = false;
         try {
-            NativeByteBuffer buffer = new NativeByteBuffer(object.getObjectSize());
+            buffer = new NativeByteBuffer(object.getObjectSize());
             object.serializeToStream(buffer);
             object.freeResources();
+            resourcesFreed = true;
 
             long startRequestTime = 0;
             if (BuildVars.DEBUG_PRIVATE_VERSION && BuildVars.LOGS_ENABLED || (connectionType & ConnectionTypeDownload) != 0) {
@@ -527,8 +530,16 @@ public class ConnectionsManager extends BaseController {
                 }
             }
             native_sendRequest(currentAccount, buffer.address, flags, datacenterId, connectionType, immediate, requestToken, downloadSize);
+            buffer = null;
         } catch (Exception e) {
             FileLog.e(e);
+            if (buffer != null) {
+                buffer.reuse();
+                requestCallbacks.remove(requestToken);
+            }
+            if (!resourcesFreed && object != null) {
+                object.freeResources();
+            }
         }
     }
 

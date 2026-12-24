@@ -508,6 +508,9 @@ extern "C" JNIEXPORT jobjectArray Java_org_telegram_messenger_MrzRecognizer_bina
 							break;
 						}else{
 							// restart the search because now we've (hopefully) found the real padding
+							for(jobject rect : rects){
+								env->DeleteLocalRef(rect);
+							}
 							rects.erase(rects.begin(), rects.end());
 						}
 					}
@@ -551,6 +554,7 @@ extern "C" JNIEXPORT jobjectArray Java_org_telegram_messenger_MrzRecognizer_bina
 				int i=0;
 				for(std::vector<jobject>::iterator r=rects.begin();r!=rects.end();++r){
 					env->SetObjectArrayElement(lineArray, i, *r);
+					env->DeleteLocalRef(*r);
 					i++;
 				}
 				result.push_back(lineArray);
@@ -617,6 +621,7 @@ extern "C" JNIEXPORT jstring Java_org_telegram_messenger_MrzRecognizer_performRe
 		if(row!=numRows-1)
 			res+="\n";
 	}
+	AndroidBitmap_unlockPixels(env, bitmap);
 	genann_free(ann);
 	return env->NewStringUTF(res.c_str());
 }

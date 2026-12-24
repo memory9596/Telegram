@@ -510,7 +510,11 @@ jobject asJavaFinalState(JNIEnv *env, const FinalState &finalState) {
     jstring debugLog = env->NewStringUTF(finalState.debugLog.c_str());
     jobject trafficStats = asJavaTrafficStats(env, finalState.trafficStats);
     auto isRatingSuggested = static_cast<jboolean>(finalState.isRatingSuggested);
-    return env->NewObject(FinalStateClass, FinalStateInitMethod, persistentState, debugLog, trafficStats, isRatingSuggested);
+    jobject result = env->NewObject(FinalStateClass, FinalStateInitMethod, persistentState, debugLog, trafficStats, isRatingSuggested);
+    env->DeleteLocalRef(persistentState);
+    env->DeleteLocalRef(debugLog);
+    env->DeleteLocalRef(trafficStats);
+    return result;
 }
 
 jobject asJavaFingerprint(JNIEnv *env, const std::string& hash, const std::string& setup, const std::string& fingerprint) {
@@ -846,7 +850,9 @@ JNIEXPORT void JNICALL Java_org_telegram_messenger_voip_NativeInstance_prepareFo
 void onEmitJoinPayload(const std::shared_ptr<PlatformContext>& platformContext, const GroupJoinPayload& payload) {
     JNIEnv *env = webrtc::AttachCurrentThreadIfNeeded();
     jobject globalRef = ((AndroidContext *) platformContext.get())->getJavaGroupInstance();
-    env->CallVoidMethod(globalRef, env->GetMethodID(NativeInstanceClass, "onEmitJoinPayload", "(Ljava/lang/String;I)V"), env->NewStringUTF(payload.json.c_str()), (jint) payload.audioSsrc);
+    jstring json = env->NewStringUTF(payload.json.c_str());
+    env->CallVoidMethod(globalRef, env->GetMethodID(NativeInstanceClass, "onEmitJoinPayload", "(Ljava/lang/String;I)V"), json, (jint) payload.audioSsrc);
+    env->DeleteLocalRef(json);
 }
 
 extern "C"
@@ -1268,9 +1274,15 @@ JNIEXPORT void JNICALL Java_org_telegram_messenger_voip_NativeInstance_stopNativ
     instance->nativeInstance->stop([instance](const FinalState& finalState) {
         JNIEnv *env = webrtc::AttachCurrentThreadIfNeeded();
         jobject globalRef = ((AndroidContext *) instance->_platformContext.get())->getJavaPeerInstance();
-        const std::string &path = tgvoip::jni::JavaStringToStdString(env, JavaObject(env, globalRef).getStringField("persistentStateFilePath"));
+        jclass globalClass = env->GetObjectClass(globalRef);
+        jstring pathString = JavaObject(env, globalRef, globalClass).getStringField("persistentStateFilePath");
+        const std::string path = tgvoip::jni::JavaStringToStdString(env, pathString);
+        env->DeleteLocalRef(pathString);
+        env->DeleteLocalRef(globalClass);
         savePersistentState(path.c_str(), finalState.persistentState);
-        env->CallVoidMethod(globalRef, env->GetMethodID(NativeInstanceClass, "onStop", "(Lorg/telegram/messenger/voip/Instance$FinalState;)V"), asJavaFinalState(env, finalState));
+        jobject javaFinalState = asJavaFinalState(env, finalState);
+        env->CallVoidMethod(globalRef, env->GetMethodID(NativeInstanceClass, "onStop", "(Lorg/telegram/messenger/voip/Instance$FinalState;)V"), javaFinalState);
+        env->DeleteLocalRef(javaFinalState);
         delete instance;
     });
 }

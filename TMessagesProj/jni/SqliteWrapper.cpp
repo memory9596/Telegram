@@ -231,6 +231,10 @@ JNIEXPORT jlong Java_org_telegram_SQLite_SQLiteDatabase_opendb(JNIEnv *env, jobj
     int err = sqlite3_open(fileNameStr, &handle);
     if (SQLITE_OK != err) {
         throw_sqlite3_exception(env, handle, err);
+        if (handle != nullptr) {
+            sqlite3_close(handle);
+            handle = 0;
+        }
     } else {
         // Since 3.53 a REAL turns into text with 17 significant digits; keep the 15 of
         // earlier versions so values stored or compared as text do not change.
@@ -321,6 +325,7 @@ JNIEXPORT jlong Java_org_telegram_SQLite_SQLiteCursor_columnByteBufferValue(JNIE
     }
     const char *buf = (const char *) sqlite3_column_blob(handle, columnIndex);
     if (buf == nullptr) {
+        buffer->reuse();
         return 0;
     }
     memcpy(buffer->bytes(), buf, length);

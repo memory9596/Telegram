@@ -292,6 +292,10 @@ void cleanupRecorder() {
         free(_filePath);
         _filePath = 0;
     }
+    if (inopt.comments) {
+        free(inopt.comments);
+        inopt.comments = 0;
+    }
     memset(&os, 0, sizeof(ogg_stream_state));
     memset(&inopt, 0, sizeof(oe_enc_opt));
     memset(&header, 0, sizeof(OpusHeader));
@@ -432,6 +436,7 @@ int initRecorder(const char *path, opus_int32 sampleRate) {
     }
     
     free(inopt.comments);
+    inopt.comments = 0;
     
     return 1;
 }
