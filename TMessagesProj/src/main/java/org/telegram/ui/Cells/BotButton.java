@@ -53,6 +53,8 @@ public class BotButton {
     public long lastUpdateTime;
     public boolean isInviteButton;
     public boolean isLocked;
+    private String webAppLinkCheckedUrl;
+    private boolean isWebAppLinkCached;
 
     private final Path path = new Path();
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -236,7 +238,7 @@ public class BotButton {
             drawable.draw(canvas);
         } else if (buttonTypeUrl != null) {
             final Drawable drawable;
-            if (LinkManager.isWebAppLink(buttonTypeUrl.url)) {
+            if (isWebAppLink(buttonTypeUrl.url)) {
                 drawable = Theme.getThemeDrawable(Theme.key_drawable_botWebView, resourcesProvider);
             } else if (isInviteButton) {
                 drawable = Theme.getThemeDrawable(Theme.key_drawable_botInvite, resourcesProvider);
@@ -290,6 +292,17 @@ public class BotButton {
                 pressAnimator.start();
             }
         }
+    }
+
+    private boolean isWebAppLink(String url) {
+        if (url == null) {
+            return false;
+        }
+        if (url != webAppLinkCheckedUrl && !url.equals(webAppLinkCheckedUrl)) {
+            webAppLinkCheckedUrl = url;
+            isWebAppLinkCached = LinkManager.isWebAppLink(url);
+        }
+        return isWebAppLinkCached;
     }
 
     public boolean hasPositionFlag(int flag) {

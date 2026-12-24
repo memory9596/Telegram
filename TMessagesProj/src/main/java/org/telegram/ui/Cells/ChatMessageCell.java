@@ -5945,6 +5945,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         parentWidth = parentW;
         parentHeight = parentH;
         backgroundHeight = parentH;
+        lastGradientServiceVisibleTop = Float.NaN;
 
         if (currentMessageObject != null && (hasGradientService() && currentMessageObject.shouldDrawWithoutBackground()) || currentBackgroundDrawable != null && currentBackgroundDrawable.getGradientShader() != null) {
             invalidate();
@@ -5998,6 +5999,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         }
     }
 
+    private float lastGradientServiceVisibleTop = Float.NaN;
     public void setVisiblePart(
         int position,
         int height,
@@ -6023,7 +6025,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         this.childPosition2 = position2;
 
         if ((!botButtons.isEmpty() || channelRecommendationsCell != null && currentMessageObject != null && currentMessageObject.type == MessageObject.TYPE_JOINED_CHANNEL) && viewTop != visibleTop) {
-            invalidate();
+            invalidateOutboundsIfNeeded();
         }
         viewTop = visibleTop;
 
@@ -6032,7 +6034,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             parentHeight = parent;
         }
         if (currentMessageObject != null && (hasGradientService() && currentMessageObject.shouldDrawWithoutBackground())) {
-            invalidate();
+            if (Float.isNaN(lastGradientServiceVisibleTop) || Math.abs(visibleTop - lastGradientServiceVisibleTop) >= dp(4)) {
+                lastGradientServiceVisibleTop = visibleTop;
+                invalidate();
+            }
         }
 
         if (currentMessageObject != null && currentMessageObject.textLayoutBlocks != null) {
@@ -6133,7 +6138,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             float y = getPaddingTop() + dp(8);
             y = Math.max(Math.min(-childPosition2 + dp(4), sideStartY - dp(42)), y);
             if (Math.abs(summarizeButtonY - y) >= 1) {
-                invalidate();
+                invalidateOutboundsIfNeeded();
             }
         }
 
@@ -7026,6 +7031,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
 
     private void setMessageContent(MessageObject messageObject, MessageObject.GroupedMessages groupedMessages, boolean bottomNear, boolean topNear, boolean firstInChat, boolean lastInChatList) {
         if (currentMessageObject != messageObject) {
+            lastGradientServiceVisibleTop = Float.NaN;
             if (radialProgress != null) radialProgress.setProgress(0f, false);
             if (videoRadialProgress != null) videoRadialProgress.setProgress(0f, false);
         }
@@ -11947,6 +11953,14 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             !reactionsLayoutInBubble.isEmpty ||
             currentMessageObject != null && currentMessageObject.preview
         );
+    }
+
+    private void invalidateOutboundsIfNeeded() {
+        if (delegate != null && !delegate.canDrawOutboundsContent() && !transitionParams.messageEntering && getAlpha() == 1f) {
+            invalidateOutbounds();
+        } else {
+            invalidate();
+        }
     }
 
     private final Runnable invalidateOutboundsRunnable = this::invalidateOutbounds;

@@ -4468,14 +4468,15 @@ public class MessageObject {
         }
     }
 
-    public static void updateReactions(TLRPC.Message message, TLGen_MessageReactions reactions) {
+    public static boolean updateReactions(TLRPC.Message message, TLGen_MessageReactions reactions) {
         if (message == null || reactions == null) {
-            return;
+            return false;
         }
+        final TLGen_MessageReactions oldReactions = message.reactions;
         boolean chosenReactionfound = false;
-        if (message.reactions != null) {
-            for (int a = 0, N = message.reactions.results.size(); a < N; a++) {
-                TLRPC.ReactionCount reaction = message.reactions.results.get(a);
+        if (oldReactions != null) {
+            for (int a = 0, N = oldReactions.results.size(); a < N; a++) {
+                TLRPC.ReactionCount reaction = oldReactions.results.get(a);
                 for (int b = 0, N2 = reactions.results.size(); b < N2; b++) {
                     TLRPC.ReactionCount newReaction = reactions.results.get(b);
                     if (ReactionsLayoutInBubble.equalsTLReaction(reaction.reaction, newReaction.reaction)) {
@@ -4491,8 +4492,70 @@ public class MessageObject {
                 }
             }
         }
+        if (oldReactions != null && oldReactions != reactions && areMessageReactionsEqual(oldReactions, reactions)) {
+            message.flags |= 1048576;
+            return false;
+        }
         message.reactions = reactions;
         message.flags |= 1048576;
+        return true;
+    }
+
+    private static boolean areMessageReactionsEqual(TLGen_MessageReactions a, TLGen_MessageReactions b) {
+        if (a.can_see_list != b.can_see_list || a.reactions_as_tags != b.reactions_as_tags) {
+            return false;
+        }
+        final int resultsCount = a.results == null ? 0 : a.results.size();
+        if (resultsCount != (b.results == null ? 0 : b.results.size())) {
+            return false;
+        }
+        for (int i = 0; i < resultsCount; i++) {
+            TLRPC.ReactionCount rcA = a.results.get(i);
+            TLRPC.ReactionCount rcB = b.results.get(i);
+            if (rcA == rcB) continue;
+            if (rcA == null || rcB == null
+                    || rcA.count != rcB.count
+                    || rcA.chosen != rcB.chosen
+                    || rcA.chosen_order != rcB.chosen_order
+                    || !ReactionsLayoutInBubble.equalsTLReaction(rcA.reaction, rcB.reaction)) {
+                return false;
+            }
+        }
+        final int recentCount = a.recent_reactions == null ? 0 : a.recent_reactions.size();
+        if (recentCount != (b.recent_reactions == null ? 0 : b.recent_reactions.size())) {
+            return false;
+        }
+        for (int i = 0; i < recentCount; i++) {
+            TLGen_MessagePeerReaction pA = a.recent_reactions.get(i);
+            TLGen_MessagePeerReaction pB = b.recent_reactions.get(i);
+            if (pA == pB) continue;
+            if (pA == null || pB == null
+                    || pA.big != pB.big
+                    || pA.unread != pB.unread
+                    || pA.date != pB.date
+                    || getPeerId(pA.peer_id) != getPeerId(pB.peer_id)
+                    || !ReactionsLayoutInBubble.equalsTLReaction(pA.reaction, pB.reaction)) {
+                return false;
+            }
+        }
+        final int topCount = a.top_reactors == null ? 0 : a.top_reactors.size();
+        if (topCount != (b.top_reactors == null ? 0 : b.top_reactors.size())) {
+            return false;
+        }
+        for (int i = 0; i < topCount; i++) {
+            TLGen_MessageReactor rA = a.top_reactors.get(i);
+            TLGen_MessageReactor rB = b.top_reactors.get(i);
+            if (rA == rB) continue;
+            if (rA == null || rB == null
+                    || rA.top != rB.top
+                    || rA.my != rB.my
+                    || rA.anonymous != rB.anonymous
+                    || rA.count != rB.count
+                    || getPeerId(rA.peer_id) != getPeerId(rB.peer_id)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public boolean hasReactions() {
