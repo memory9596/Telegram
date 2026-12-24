@@ -315,6 +315,16 @@ public class GlassFadeBlurredDrawable extends GlassDrawable {
     }
 
     @Override
+    public void destroy() {
+        if (blurredImpl != null) {
+            blurredImpl.discard();
+        }
+        if (overlayOnlyImpl != null) {
+            overlayOnlyImpl.discard();
+        }
+    }
+
+    @Override
     public boolean shouldHaveDisplayList() {
         return impl.shouldHaveDisplayList();
     }
@@ -537,10 +547,12 @@ public class GlassFadeBlurredDrawable extends GlassDrawable {
                     : boundsRelativeRoot.top;
             final float nodeOffsetX = originX - boundsRelativeRoot.left;
             final float nodeOffsetY = originY - boundsRelativeRoot.top;
-            final int width = (int) Math.ceil(
-                    (boundsRelativeRoot.right - originX) / downsample) + nodePadding;
-            final int height = (int) Math.ceil(
-                    (boundsRelativeRoot.bottom - originY) / downsample) + nodePadding;
+            final int width = useDownsampledSource
+                    ? (bounds.width() + downsample - 1) / downsample + 1 + 2 * nodePadding
+                    : bounds.width();
+            final int height = useDownsampledSource
+                    ? (bounds.height() + downsample - 1) / downsample + 1 + 2 * nodePadding
+                    : bounds.height();
             final int overlayWidth = (int) Math.ceil(bounds.width() / (float) downsample);
             final int overlayHeight = (int) Math.ceil(bounds.height() / (float) downsample);
             if (shaderDirty || shaderWidth != bounds.width() || shaderHeight != bounds.height()
@@ -666,10 +678,12 @@ public class GlassFadeBlurredDrawable extends GlassDrawable {
                     : boundsRelativeRoot.top;
             final float nodeOffsetX = originX - boundsRelativeRoot.left;
             final float nodeOffsetY = originY - boundsRelativeRoot.top;
-            final int width = (int) Math.ceil(
-                    (boundsRelativeRoot.right - originX) / downsample) + nodePadding;
-            final int height = (int) Math.ceil(
-                    (boundsRelativeRoot.bottom - originY) / downsample) + nodePadding;
+            final int width = useDownsampledSource
+                    ? (bounds.width() + downsample - 1) / downsample + 1 + 2 * nodePadding
+                    : bounds.width();
+            final int height = useDownsampledSource
+                    ? (bounds.height() + downsample - 1) / downsample + 1 + 2 * nodePadding
+                    : bounds.height();
             final boolean shaderChanged = shaderDirty
                     || shaderWidth != bounds.width()
                     || shaderHeight != bounds.height()
@@ -747,6 +761,8 @@ public class GlassFadeBlurredDrawable extends GlassDrawable {
 
         @Override
         void discard() {
+            contentNode.setRenderEffect(null);
+            appliedEffect = null;
             contentNode.discardDisplayList();
             shaderWidth = -1;
         }

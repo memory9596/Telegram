@@ -1271,7 +1271,6 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
             outline.setAlpha(1);
 
             if (!b.isEmpty()) {
-                renderNodeFill.setPosition(0, 0, b.width(), b.height());
                 renderNode.setPosition(0, 0, b.width(), b.height());
                 renderNode.setOutline(outline);
                 renderNode.setClipToOutline(clipToOutline && !boundProps.hasArrow());
@@ -1303,20 +1302,34 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
             // the lens works in the pixels of the source, on their grid, as a progressive blur does
             final int downsample = getLensDownsample();
             final float originX, originY;
+            final int rawFillW, rawFillH;
             if (downsample > 1) {
                 final GlassFadeBlurredDrawable.GlassFadeDownsampledSource downsampled = (GlassFadeBlurredDrawable.GlassFadeDownsampledSource) source;
                 originX = GlassFadeBlurredDrawable.alignDownsampleOrigin(sL, downsampled.getDownsampleOffsetX(), downsample) - downsample;
                 originY = GlassFadeBlurredDrawable.alignDownsampleOrigin(sT, downsampled.getDownsampleOffsetY(), downsample) - downsample;
                 // Keep a constant upper-bound FBO size for the drawable bounds so sub-grid translation
                 // does not flip-flop scratch RenderTarget dimensions in Skia's GPU cache every frame.
-                final int fillW = (b.width() + downsample - 1) / downsample + 3;
-                final int fillH = (b.height() + downsample - 1) / downsample + 3;
-                renderNodeFill.setPosition(0, 0, fillW, fillH);
+                rawFillW = (b.width() + downsample - 1) / downsample + 3;
+                rawFillH = (b.height() + downsample - 1) / downsample + 3;
             } else {
                 originX = sL;
                 originY = sT;
-                renderNodeFill.setPosition(0, 0, b.width(), b.height());
+                rawFillW = b.width();
+                rawFillH = b.height();
             }
+            final int fillW, fillH;
+            if (liquidGlassEffect != null && rawFillW > 0 && rawFillH > 0) {
+                // Bucket LiquidGlass FBO dimensions so animated pills/buttons reuse scratch RenderTargets
+                // instead of proliferating exact-pixel FBOs and thrashing Skia's GPU resource cache.
+                final int step = downsample > 1 ? 16 : 64;
+                final int minBucket = downsample > 1 ? 32 : 64;
+                fillW = Math.max(minBucket, (rawFillW + step - 1) & ~(step - 1));
+                fillH = Math.max(minBucket, (rawFillH + step - 1) & ~(step - 1));
+            } else {
+                fillW = rawFillW;
+                fillH = rawFillH;
+            }
+            renderNodeFill.setPosition(0, 0, fillW, fillH);
             renderNodeFill.setPivotX(0f);
             renderNodeFill.setPivotY(0f);
             renderNodeFill.setScaleX(downsample);
