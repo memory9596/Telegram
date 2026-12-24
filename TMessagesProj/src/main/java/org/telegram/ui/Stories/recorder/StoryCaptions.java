@@ -235,7 +235,7 @@ public class StoryCaptions {
         this.context = context;
     }
     private int generation;
-    private boolean destroyed;
+    private volatile boolean destroyed;
 
     // A player (see the player's constructor): what is heard is where the video is. Its language is heard in the chunk
     // the video is at (then the next ones, if there's no speech there), and that audio is recognized next, not decoded
@@ -1607,6 +1607,7 @@ public class StoryCaptions {
         private boolean inputDone, outputDone, closed;
         private float[] pending = new float[0];
         private int pendingPos, pendingLen;
+        private ByteBuffer inu_sample;
 
         AudioDecoder(Source file, long startMs, long endMs, StoryCaptions owner, java.util.concurrent.atomic.AtomicBoolean abort) throws Exception {
             this.owner = owner;
@@ -1692,14 +1693,21 @@ public class StoryCaptions {
             }
             while (count < len && !outputDone) {
                 if (abort != null && abort.get()) return count;
+                if (owner != null && owner.destroyed) return count;
                 if (!inputDone) {
                     final int in = codec.dequeueInputBuffer(5000);
                     if (in >= 0) {
-                        final int size = extractor.readSampleData(codec.getInputBuffer(in), 0);
+                        // the system can tear down the codec and unmap its buffers at any time, and this read may wait for a download
+                        if (inu_sample == null) inu_sample = ByteBuffer.allocateDirect(codec.getInputBuffer(in).capacity());
+                        inu_sample.clear();
+                        final int size = extractor.readSampleData(inu_sample, 0);
+                        if (owner != null && owner.destroyed || abort != null && abort.get()) return count;
                         if (size < 0 || (endUs != Long.MAX_VALUE && extractor.getSampleTime() > endUs)) {
                             codec.queueInputBuffer(in, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                             inputDone = true;
                         } else {
+                            inu_sample.position(0).limit(size);
+                            codec.getInputBuffer(in).put(inu_sample);
                             codec.queueInputBuffer(in, 0, size, extractor.getSampleTime(), 0);
                             extractor.advance();
                         }
