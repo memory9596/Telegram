@@ -946,7 +946,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
         @Override
         protected void dispatchDraw(Canvas canvas) {
-            glassEngine.invalidate();
+            if (GlassEngine.getCurrentGlassSettings().isBlurEnabled) {
+                glassEngine.invalidate();
+            }
             if (invalidateScrollY && (rightSlidingDialogContainer == null || !rightSlidingDialogContainer.hasFragment()) && progressToActionMode == 0) {
                 invalidateScrollY = false;
                 int firstItemPosition = hasHiddenArchive() && viewPages[0].dialogsType == DIALOGS_TYPE_DEFAULT ? 1 : 0;
@@ -4514,9 +4516,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         boolean applyScrollY = true;
                         applyScrollY = false;
                         invalidateScrollY = true;
-                        if (fragmentView != null) {
-                            fragmentView.invalidate();
-                        }
                         if (applyScrollY) {
                             int maxScrollYOffset = getMaxScrollYOffset();
                             if (!(filterTabsView != null && filterTabsView.getVisibility() == View.VISIBLE && animatorFilterTabsVisible.getValue())) {
@@ -14109,7 +14108,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void invalidateBlurCaptures(int flags) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || scrollableViewNoiseSuppressor == null) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || scrollableViewNoiseSuppressor == null
+                || !GlassEngine.getCurrentGlassSettings().isBlurEnabled) {
             return;
         }
 

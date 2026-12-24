@@ -53,16 +53,12 @@ public final class GlassSourceBitmap implements GlassSource {
     }
 
 
-    private final Matrix matrixForDraw = new Matrix();
-
     @Override
     public void draw(@NonNull Canvas canvas, float left, float top, float right, float bottom) {
         if (bitmap == null || bitmap.isRecycled() || bitmapShader == null) {
             return;
         }
 
-        matrixForDraw.set(bitmapMatrix);
-        matrixForDraw.postTranslate(left, top);
         bitmapShader.setLocalMatrix(bitmapMatrix);
 
         canvas.drawRect(left, top, right, bottom, bitmapPaint);

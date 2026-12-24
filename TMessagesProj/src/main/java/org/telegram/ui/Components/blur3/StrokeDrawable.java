@@ -56,8 +56,8 @@ public class StrokeDrawable extends Drawable {
         themeGeneration = org.telegram.ui.ActionBar.ThemeBind.generation();
         if (colorProvider == null) return;
 
-        strokeColorTop = Theme.multAlpha(colorProvider.getStrokeColorTop(), alpha);
-        strokeColorBottom = Theme.multAlpha(colorProvider.getStrokeColorBottom(), alpha);
+        strokeColorTop = colorProvider.getStrokeColorTop();
+        strokeColorBottom = colorProvider.getStrokeColorBottom();
         rim = GlassRim.of(GlassRim.LIGHT_TOP, dpf2(1), strokeColorTop, dpf2(2 / 3f), strokeColorBottom, 0, 0);
     }
 
@@ -86,16 +86,19 @@ public class StrokeDrawable extends Drawable {
         if (Color.alpha(paintFill.getColor()) > 0) {
             canvas.drawCircle(cx, cy, radius, paintFill);
         }
-        if (rim != null) {
+        if (rim != null && alpha > 0f) {
             Arrays.fill(radii, radius);
-            rimRenderer.draw(canvas, rect.left, rect.top, rect.right, rect.bottom, radii, rim, 1f);
+            rimRenderer.draw(canvas, rect.left, rect.top, rect.right, rect.bottom, radii, rim, alpha);
         }
     }
 
     @Override
     public void setAlpha(int i) {
-        alpha = i / 255.0f;
-        updateColors();
+        final float newAlpha = i / 255.0f;
+        if (alpha != newAlpha) {
+            alpha = newAlpha;
+            invalidateSelf();
+        }
     }
 
     @Override

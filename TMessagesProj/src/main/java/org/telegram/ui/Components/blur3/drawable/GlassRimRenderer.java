@@ -290,8 +290,6 @@ public final class GlassRimRenderer {
         for (int i = 0; i < 8; i++) {
             g.radii[i] = Math.round(radii[i] * 4);
         }
-        final double a = Math.toRadians(rim.lightAngle);
-        final float sin = (float) Math.sin(a), cos = (float) Math.cos(a);
         if (layer == STROKE) {
             g.offsetX = g.offsetY = 0;
             g.ringWidth = Math.round(rim.strokeWidth * 16);
@@ -306,6 +304,15 @@ public final class GlassRimRenderer {
             g.ringExp = rim.isEvenRing() ? 0 : Math.round(rim.ringExp * 1000);
         } else {
             final float t = layer == TOP ? rim.topWidth : -rim.bottomWidth;
+            final float sin, cos;
+            if (rim.lightAngle == 0f) {
+                sin = 0f;
+                cos = 1f;
+            } else {
+                final double a = Math.toRadians(rim.lightAngle);
+                sin = (float) Math.sin(a);
+                cos = (float) Math.cos(a);
+            }
             // quantized: the same rim at slightly different subpixel widths is one mask
             g.offsetX = Math.round(sin * t * 8) / 8f;
             g.offsetY = Math.round(cos * t * 8) / 8f;

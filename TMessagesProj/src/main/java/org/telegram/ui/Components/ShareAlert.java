@@ -130,6 +130,7 @@ import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
 import org.telegram.ui.Components.blur3.BlurredBackgroundWithFadeDrawable;
 import org.telegram.ui.Components.blur3.DownscaleScrollableNoiseSuppressor;
 import org.telegram.ui.Components.blur3.capture.IBlur3Capture;
+import org.telegram.ui.Components.blur3.capture.IBlur3Hash;
 import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 import org.telegram.utils.glass.source.GlassSourceColor;
@@ -249,6 +250,10 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
     private float sheetGlassRadius = -1;
     private final int[] backdropPosition = new int[2], sheetPosition = new int[2];
     private int sheetSourceOffsetX = Integer.MIN_VALUE, sheetSourceOffsetY = Integer.MIN_VALUE;
+    private int lastHeaderCaptureOffsetX = Integer.MIN_VALUE, lastHeaderCaptureOffsetY = Integer.MIN_VALUE;
+    private boolean sheetOffsetOnlyCapture;
+    private int bottomCaptureGeneration;
+    private final ArrayList<BlurredBackgroundDrawable> shareGlassDrawables = new ArrayList<>();
     private ViewTreeObserver sheetGlassObserver;
     private final ViewTreeObserver.OnPreDrawListener sheetGlassPositionListener = () -> {
         this.headerCaptureFrame++;
@@ -337,6 +342,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
     private NotificationCenter.NotificationCenterDelegate pendingTopicsObserver;
     private Runnable pendingTopicsTimeout;
     private boolean shareClosed;
+    private boolean shareGlassDestroyed;
 
     public void setStoryToShare(TL_stories.StoryItem storyItem) {
         this.storyItem = storyItem;
@@ -1585,7 +1591,19 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             @Override
             public void onOpenAnimationEnd() {
                 fullyShown = true;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    RenderNode gridCaptureNode = folderCaptureNodes.remove(gridView);
+                    if (gridCaptureNode != null) {
+                        gridCaptureNode.discardDisplayList();
+                    }
+                } else {
+                    folderCaptureNodes.remove(gridView);
+                }
                 folderPagePreparer.schedule();
+                lastHeaderCaptureOffsetX = Integer.MIN_VALUE;
+                lastHeaderCaptureOffsetY = Integer.MIN_VALUE;
+                sheetOffsetOnlyCapture = false;
+                headerGlassNeedsCapture = true;
                 updateSheetGlassPosition();
                 glassEngine.invalidate();
                 containerView.postInvalidateOnAnimation();
@@ -2326,18 +2344,32 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         gridView = createDialogGridView(context, listAdapter);
         layoutManager = (GridLayoutManager) gridView.getLayoutManager();
 
-        iBlur3Capture = (canvas, position) -> {
-            RecyclerListView list = topicsGridView.getVisibility() == View.VISIBLE ? topicsGridView
-                    : searchIsVisible ? searchGridView : gridView;
-            capturingDialogList = true;
-            try {
-                captureHeaderBackdrop(canvas, position);
-                captureDialogGrid(canvas, position, list);
-                if (list == gridView && folderGridView != null && folderGridView.getVisibility() == View.VISIBLE) {
-                    captureDialogGrid(canvas, position, folderGridView);
+        iBlur3Capture = new IBlur3Capture() {
+            @Override
+            public void capture(Canvas canvas, RectF position) {
+                RecyclerListView list = topicsGridView.getVisibility() == View.VISIBLE ? topicsGridView
+                        : searchIsVisible ? searchGridView : gridView;
+                capturingDialogList = true;
+                try {
+                    captureHeaderBackdrop(canvas, position);
+                    captureDialogGrid(canvas, position, list);
+                    if (list == gridView && folderGridView != null && folderGridView.getVisibility() == View.VISIBLE) {
+                        captureDialogGrid(canvas, position, folderGridView);
+                    }
+                } finally {
+                    capturingDialogList = false;
                 }
-            } finally {
-                capturingDialogList = false;
+            }
+
+            @Override
+            public void captureCalculateHash(IBlur3Hash builder, RectF position) {
+                if (frameLayout != null && position.top >= getHeaderFadeBottom() + dp(48)) {
+                    // Sheet vertical translation only shifts the header's backdrop; bottom glass
+                    // controls capture only the dialog grid and only recapture when bottomCaptureGeneration advances.
+                    builder.add(bottomCaptureGeneration);
+                    return;
+                }
+                builder.unsupported();
             }
         };
 
@@ -4191,7 +4223,6 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             filterTabsAnimator = null;
         }
         folderPagePreparer.stop();
-        folderCaptureNodes.clear();
         for (FolderPage page : folderPages) page.clearPrepared();
         cancelFolderSwipe();
         if (quickShareCells != null) {
@@ -4209,9 +4240,52 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                 this, NotificationCenter.dialogFiltersUpdated);
     }
 
+    private void cleanupGlassResources() {
+        if (shareGlassDestroyed) {
+            return;
+        }
+        shareGlassDestroyed = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            for (RenderNode node : folderCaptureNodes.values()) {
+                if (node != null) {
+                    node.discardDisplayList();
+                }
+            }
+        }
+        folderCaptureNodes.clear();
+        if (sheetGlassObserver != null) {
+            if (sheetGlassObserver.isAlive()) {
+                sheetGlassObserver.removeOnPreDrawListener(sheetGlassPositionListener);
+            }
+            sheetGlassObserver = null;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (sheetBackdropCapture != null) {
+                sheetBackdropCapture.destroy();
+            }
+            if (scrollableViewNoiseSuppressor != null) {
+                scrollableViewNoiseSuppressor.destroy();
+            }
+        }
+        if (sheetGlassBackground != null) {
+            sheetGlassBackground.destroy();
+        }
+        if (emojiViewChildBg != null) {
+            emojiViewChildBg.destroy();
+        }
+        for (int a = 0, N = shareGlassDrawables.size(); a < N; a++) {
+            shareGlassDrawables.get(a).destroy();
+        }
+        shareGlassDrawables.clear();
+        if (sheetBackdropBitmap != null) {
+            sheetBackdropBitmap.setBitmap(null);
+        }
+    }
+
     @Override
     public void dismissInternal() {
         cleanupShareResources();
+        cleanupGlassResources();
         super.dismissInternal();
         if (commentTextView != null) {
             commentTextView.onDestroy();
@@ -5746,8 +5820,10 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
     }
 
     private BlurredBackgroundDrawable createShareGlass(View view) {
-        return iBlur3FactoryLiquidGlass.create(view, BlurredBackgroundProviderImpl.inputFieldShareAlert(resourcesProvider))
+        BlurredBackgroundDrawable drawable = iBlur3FactoryLiquidGlass.create(view, BlurredBackgroundProviderImpl.inputFieldShareAlert(resourcesProvider))
                 .setRadius(dp(SHARE_GLASS_RADIUS_DP));
+        shareGlassDrawables.add(drawable);
+        return drawable;
     }
 
     private float getHeaderFadeBottom() {
@@ -5874,16 +5950,16 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         containerView.postInvalidateOnAnimation();
     }
 
-    private void primeSheetGlass() {
+    private boolean primeSheetGlass() {
         if (shareClosed || !GlassEngine.getCurrentGlassSettings().isBlurEnabled || sheetBackdropCapture == null
                 || sheetBackdropView.getWidth() <= 0 || sheetBackdropView.getHeight() <= 0
                 || containerView.getWidth() <= 0 || containerView.getHeight() <= 0) {
-            return;
+            return false;
         }
         final int width = sheetBackdropView.getWidth(), height = sheetBackdropView.getHeight();
         updateSheetGeometry();
         if (!sheetBackdropInvalidated && sheetBackdropWidth == width && sheetBackdropHeight == height) {
-            return;
+            return false;
         }
         // Keep the capture in the chat's coordinates. Moving the sheet only changes its source offset.
         GlassPositionsArray positions = new GlassPositionsArray();
@@ -5896,14 +5972,12 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         sheetBackdropInvalidated = false;
         invalidateSheetGlass();
         headerGlassNeedsCapture = true;
+        return true;
     }
 
     private void setBackdropMaterial(Bitmap material, int width, int height) {
-        final Bitmap immutableMaterial = material.copy(Bitmap.Config.ARGB_8888, false);
-        if (immutableMaterial != null) {
-            material.recycle();
-            material = immutableMaterial;
-        }
+        // PixelCopy has finished writing before this callback. Keep its bitmap directly rather than
+        // copying the full capture on the UI thread; this bitmap is not mutated after installation.
         sheetBackdropBitmap.setBitmap(material);
         sheetBackdropBitmap.getMatrix().setScale(width / (float) material.getWidth(), height / (float) material.getHeight());
     }
@@ -5932,8 +6006,9 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                     material.recycle();
                 }
                 sheetBackdropInvalidated = true;
-                primeSheetGlass();
-                invalidateSheetGlass();
+                if (!primeSheetGlass()) {
+                    invalidateSheetGlass();
+                }
                 headerGlassNeedsCapture = true;
             }, new Handler(Looper.getMainLooper()));
         } catch (IllegalArgumentException e) {
@@ -5950,8 +6025,10 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
     }
 
     private void captureDialogGrid(Canvas canvas, RectF position, RecyclerListView list) {
-        if (folderTargetTabId < 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-                || list != gridView && list != folderGridView) {
+        final boolean useCaptureNode = (folderTargetTabId >= 0 || (!fullyShown && list == gridView))
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                && (list == gridView || list == folderGridView);
+        if (!useCaptureNode) {
             Blur3Utils.captureRelativeParent(list, canvas, position, list, containerView);
             return;
         }
@@ -5982,8 +6059,12 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         if (frame == lastHeaderCaptureFrame && !headerGlassNeedsCapture) return;
         headerGlassNeedsCapture = false;
         lastHeaderCaptureFrame = frame;
+        if (!sheetOffsetOnlyCapture) {
+            bottomCaptureGeneration++;
+        }
         scrollableViewNoiseSuppressor.setupRenderNodes(getHeaderCapturePositions());
         scrollableViewNoiseSuppressor.invalidateResultRenderNodes(iBlur3Capture, containerView.getWidth(), containerView.getHeight());
+        sheetOffsetOnlyCapture = false;
     }
 
     private GlassPositionsArray getHeaderCapturePositions() {
@@ -6033,9 +6114,19 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             sheetSourceOffsetY = dy;
             sheetGlassBackground.setSourceOffset(dx, dy);
             containerView.invalidate();
-            glassEngine.invalidate();
-            if (frameLayout != null) frameLayout.invalidate();
-            if (headerFadeView != null) headerFadeView.invalidate();
+            final boolean headerStepChanged = lastHeaderCaptureOffsetY == Integer.MIN_VALUE
+                    || Math.abs(dx - lastHeaderCaptureOffsetX) >= 4
+                    || Math.abs(dy - lastHeaderCaptureOffsetY) >= 4;
+            if (headerStepChanged) {
+                lastHeaderCaptureOffsetX = dx;
+                lastHeaderCaptureOffsetY = dy;
+                if (!headerGlassNeedsCapture) {
+                    sheetOffsetOnlyCapture = true;
+                }
+                glassEngine.invalidate();
+                if (frameLayout != null) frameLayout.invalidate();
+                if (headerFadeView != null) headerFadeView.invalidate();
+            }
         }
     }
 
@@ -6104,6 +6195,11 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                 || !GlassEngine.getCurrentGlassSettings().isBlurEnabled
                 || frameLayout == null || containerView.getWidth() <= 0 || containerView.getHeight() <= 0) {
             return;
+        }
+        if ((flags & (GlassEngine.FLAG_INVALIDATED_POSITIONS
+                | GlassEngine.FLAG_INVALIDATED_SCROLL
+                | GlassEngine.FLAG_INVALIDATED_SCROLL_EDGES)) != 0) {
+            sheetOffsetOnlyCapture = false;
         }
 
         captureHeaderGlass();

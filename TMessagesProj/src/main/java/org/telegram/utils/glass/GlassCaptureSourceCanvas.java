@@ -60,7 +60,7 @@ public class GlassCaptureSourceCanvas {
 
     private View rootView;
 
-    private final RenderNode debugRenderNode = new RenderNode("debug");
+    private @Nullable RenderNode debugRenderNode;
     private final Source blurredSource = new SourceImpl(SourceIndex.BLURRED);
     private final Source glassSource = new SourceImpl(SourceIndex.GLASS);
     private final Source frostedGlassSource = new SourceImpl(SourceIndex.FROSTED_GLASS);
@@ -71,7 +71,13 @@ public class GlassCaptureSourceCanvas {
 
 
     public void setRootView(View rootView) {
+        if (this.rootView == rootView) {
+            return;
+        }
         this.rootView = rootView;
+        if (debugRenderNode != null) {
+            updateDebugRenderNode();
+        }
     }
 
     public void setCapture(IBlur3Capture capture) {
@@ -182,23 +188,9 @@ public class GlassCaptureSourceCanvas {
             position.capture(capture, frostedFilteredRequested, rootView.getWidth(), rootView.getHeight());
         }
 
-        debugRenderNode.setPosition(0, 0, rootView.getWidth(), rootView.getHeight());
-        final RecordingCanvas recordingCanvas = debugRenderNode.beginRecording();
-        for (int a = 0; a < positionsCount; a++) {
-            final Position position = positions.get(a);
-            recordingCanvas.save();
-            recordingCanvas.clipRect(position.originalPosition);
-            recordingCanvas.translate(
-                    position.normalizedPositionGlassWithOffset.left,
-                    position.normalizedPositionGlassWithOffset.top);
-            recordingCanvas.scale(position.glassDownsample, position.glassDownsample);
-            recordingCanvas.drawRenderNode(position.renderNode);
-            recordingCanvas.restore();
-            recordingCanvas.drawRect(position.originalPosition, Theme.DEBUG_GREEN_STROKE);
-            recordingCanvas.drawRect(
-                    position.normalizedPositionGlassWithOffset, Theme.DEBUG_RED_STROKE);
+        if (debugRenderNode != null) {
+            updateDebugRenderNode();
         }
-        debugRenderNode.endRecording();
     }
 
 
@@ -335,8 +327,52 @@ public class GlassCaptureSourceCanvas {
 
 
 
+    public void destroy() {
+        for (int a = 0, N = positions.size(); a < N; a++) {
+            positions.get(a).destroy();
+        }
+        positions.clear();
+        positionsCount = 0;
+        if (debugRenderNode != null) {
+            debugRenderNode.discardDisplayList();
+            debugRenderNode = null;
+        }
+    }
+
     public View createDebugView(Context context) {
-        return new GlassCaptureDebugView(context, debugRenderNode);
+        RenderNode debugNode = debugRenderNode;
+        if (debugNode == null) {
+            debugNode = new RenderNode("debug");
+            debugRenderNode = debugNode;
+        }
+        if (rootView != null) {
+            updateDebugRenderNode();
+        }
+        return new GlassCaptureDebugView(context, debugNode);
+    }
+
+    private void updateDebugRenderNode() {
+        final RenderNode debugNode = debugRenderNode;
+        if (debugNode == null || rootView == null) {
+            return;
+        }
+        debugNode.setPosition(0, 0, rootView.getWidth(), rootView.getHeight());
+        final RecordingCanvas recordingCanvas = debugNode.beginRecording();
+        for (int a = 0; a < positionsCount; a++) {
+            final Position position = positions.get(a);
+            recordingCanvas.save();
+            recordingCanvas.clipRect(position.originalPosition);
+            recordingCanvas.translate(
+                    position.normalizedPositionGlassWithOffset.left,
+                    position.normalizedPositionGlassWithOffset.top);
+            recordingCanvas.scale(position.glassDownsample, position.glassDownsample);
+            recordingCanvas.drawRenderNode(position.renderNode);
+            recordingCanvas.restore();
+            recordingCanvas.drawRect(position.originalPosition, Theme.DEBUG_GREEN_STROKE);
+            recordingCanvas.drawRect(
+                    position.normalizedPositionGlassWithOffset, Theme.DEBUG_RED_STROKE);
+        }
+        debugNode.endRecording();
     }
 
     private static class Position {
@@ -348,6 +384,7 @@ public class GlassCaptureSourceCanvas {
         /** Within the root: nothing is captured past it, and the heavy blur would pull that transparency in. */
         public final RectF normalizedPositionFrostedGlassWithOffset = new RectF();
 
+        public final int index;
         public final RenderNode renderNode;
         public final RenderNode renderNodeGlass;
         public final RenderNode renderNodeGlassFrosted;
@@ -355,9 +392,10 @@ public class GlassCaptureSourceCanvas {
          * The capture through the color filter, and its frosted blur over it: as the frosted glass, the blur is of a node
          * with an effect of its own. A blur of the capture node itself was lost (the filter of the same node was not).
          */
-        public final RenderNode renderNodeFiltered;
-        public final RenderNode renderNodeFrostedFiltered;
+        public @Nullable RenderNode renderNodeFiltered;
+        public @Nullable RenderNode renderNodeFrostedFiltered;
         private @Nullable ColorFilter filteredColorFilter;
+        private @Nullable RenderEffect frostedBlurEffect;
 
         public int glassWidth;
         public int glassHeight;
@@ -369,14 +407,26 @@ public class GlassCaptureSourceCanvas {
         public int normalizationDownsample = 1;
 
         public Position(int index) {
+            this.index = index;
             renderNode = new RenderNode("cap-" + index);
             renderNode.setUseCompositingLayer(true, null);
             renderNodeGlass = new RenderNode("glass-" + index);
             renderNodeGlass.setRenderEffect(RenderNodeEffects.getSaturationX3RenderEffect());
             renderNodeGlassFrosted = new RenderNode("glass-frosted-" + index);
-            renderNodeFiltered = new RenderNode("filtered-" + index);
-            renderNodeFiltered.setRenderEffect(RenderEffect.createColorFilterEffect(IDENTITY_FILTER));
-            renderNodeFrostedFiltered = new RenderNode("frosted-filtered-" + index);
+        }
+
+        private void ensureFilteredRenderNodes() {
+            if (renderNodeFiltered == null) {
+                renderNodeFiltered = new RenderNode("filtered-" + index);
+                renderNodeFiltered.setRenderEffect(RenderEffect.createColorFilterEffect(
+                        filteredColorFilter != null ? filteredColorFilter : IDENTITY_FILTER));
+            }
+            if (renderNodeFrostedFiltered == null) {
+                renderNodeFrostedFiltered = new RenderNode("frosted-filtered-" + index);
+                if (frostedBlurEffect != null) {
+                    renderNodeFrostedFiltered.setRenderEffect(frostedBlurEffect);
+                }
+            }
         }
 
         @NonNull
@@ -401,6 +451,7 @@ public class GlassCaptureSourceCanvas {
                 case FROSTED_GLASS:
                     return renderNodeGlassFrosted;
                 case FROSTED_FILTERED:
+                    ensureFilteredRenderNodes();
                     return renderNodeFrostedFiltered;
                 default:
                     throw new IllegalArgumentException("Unknown source index: " + index);
@@ -430,10 +481,12 @@ public class GlassCaptureSourceCanvas {
                 this.frostedGlassDownsample = frostedGlassDownsample;
                 frostedGlassRadius = blurRadiusForDownsample(
                         dpf2(36), frostedGlassDownsample);
-                renderNodeGlassFrosted.setRenderEffect(RenderEffect.createBlurEffect(
-                        frostedGlassRadius, frostedGlassRadius, Shader.TileMode.CLAMP));
-                renderNodeFrostedFiltered.setRenderEffect(RenderEffect.createBlurEffect(
-                        frostedGlassRadius, frostedGlassRadius, Shader.TileMode.CLAMP));
+                frostedBlurEffect = RenderEffect.createBlurEffect(
+                        frostedGlassRadius, frostedGlassRadius, Shader.TileMode.CLAMP);
+                renderNodeGlassFrosted.setRenderEffect(frostedBlurEffect);
+                if (renderNodeFrostedFiltered != null) {
+                    renderNodeFrostedFiltered.setRenderEffect(frostedBlurEffect);
+                }
             }
             this.normalizationDownsample = normalizationDownsample;
         }
@@ -441,9 +494,11 @@ public class GlassCaptureSourceCanvas {
         public void setFilteredColorFilter(@Nullable ColorFilter colorFilter) {
             if (filteredColorFilter != colorFilter) {
                 filteredColorFilter = colorFilter;
-                // the node keeps an effect without a filter too, the blur over it stays of the same structure
-                renderNodeFiltered.setRenderEffect(RenderEffect.createColorFilterEffect(
-                        colorFilter != null ? colorFilter : IDENTITY_FILTER));
+                if (renderNodeFiltered != null) {
+                    // the node keeps an effect without a filter too, the blur over it stays of the same structure
+                    renderNodeFiltered.setRenderEffect(RenderEffect.createColorFilterEffect(
+                            colorFilter != null ? colorFilter : IDENTITY_FILTER));
+                }
             }
         }
 
@@ -519,6 +574,7 @@ public class GlassCaptureSourceCanvas {
             renderNodeGlassFrosted.endRecording();
 
             if (frostedFiltered) {
+                ensureFilteredRenderNodes();
                 renderNodeFiltered.setPosition(0, 0, glassWidth, glassHeight);
                 recordingCanvas = renderNodeFiltered.beginRecording();
                 recordingCanvas.drawRenderNode(renderNode);
@@ -540,6 +596,24 @@ public class GlassCaptureSourceCanvas {
                 }
                 recordingCanvas.drawRenderNode(renderNodeFiltered);
                 renderNodeFrostedFiltered.endRecording();
+            }
+        }
+
+        void destroy() {
+            renderNode.setRenderEffect(null);
+            renderNode.setUseCompositingLayer(false, null);
+            renderNode.discardDisplayList();
+            renderNodeGlass.setRenderEffect(null);
+            renderNodeGlass.discardDisplayList();
+            renderNodeGlassFrosted.setRenderEffect(null);
+            renderNodeGlassFrosted.discardDisplayList();
+            if (renderNodeFiltered != null) {
+                renderNodeFiltered.setRenderEffect(null);
+                renderNodeFiltered.discardDisplayList();
+            }
+            if (renderNodeFrostedFiltered != null) {
+                renderNodeFrostedFiltered.setRenderEffect(null);
+                renderNodeFrostedFiltered.discardDisplayList();
             }
         }
 

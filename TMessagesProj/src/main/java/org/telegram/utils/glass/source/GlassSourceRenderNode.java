@@ -24,7 +24,7 @@ import me.vkryl.core.reference.ReferenceList;
 @RequiresApi(api = Build.VERSION_CODES.Q)
 public final class GlassSourceRenderNode implements GlassSource, BlurredBackgroundDrawableViewFactory.DrawableOwner, GlassFadeBlurredDrawable.GlassFadeDownsampledSource {
     private final GlassSource fallbackSource;
-    private final RenderNode renderNode;
+    private @Nullable RenderNode renderNode;
     private RenderNodeWithHash renderNodeWithHash;
 
     private DownscaleScrollableNoiseSuppressor scrollableNoiseSuppressor;
@@ -37,13 +37,18 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
 
     public GlassSourceRenderNode(GlassSource fallbackSource) {
         this.fallbackSource = fallbackSource;
+    }
 
-        renderNode = new RenderNode(null);
+    private RenderNode ensureRenderNode() {
+        if (renderNode == null) {
+            renderNode = new RenderNode(null);
+        }
+        return renderNode;
     }
 
     public void setupRenderer(RenderNodeWithHash.Renderer renderer) {
         if (renderNodeWithHash == null) {
-            renderNodeWithHash = new RenderNodeWithHash(renderNode, renderer);
+            renderNodeWithHash = new RenderNodeWithHash(ensureRenderNode(), renderer);
         }
     }
 
@@ -56,7 +61,7 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
     }
 
     public void setSize(int width, int height) {
-        renderNode.setPosition(0, 0, width, height);
+        ensureRenderNode().setPosition(0, 0, width, height);
     }
 
     public void setScrollableNoiseSuppressor(DownscaleScrollableNoiseSuppressor scrollableNoiseSuppressor, int index) {
@@ -75,12 +80,12 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
 
     @RequiresApi(api = Build.VERSION_CODES.S)
     public void setBlur(float radius) {
-        renderNode.setRenderEffect(radius > 0 ? RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) : null);
+        ensureRenderNode().setRenderEffect(radius > 0 ? RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) : null);
     }
 
     @RequiresApi(api = Build.VERSION_CODES.S)
     public void setBlur(float radius, RenderEffect effect) {
-        renderNode.setRenderEffect(RenderEffect.createChainEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP), effect));
+        ensureRenderNode().setRenderEffect(RenderEffect.createChainEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP), effect));
     }
 
 
@@ -93,7 +98,7 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
     private RecordingCanvas recordingCanvas;
 
     public boolean needUpdateDisplayList(int width, int height) {
-        return !renderNode.hasDisplayList() || renderNode.getWidth() != width || renderNode.getHeight() != height;
+        return renderNode == null || !renderNode.hasDisplayList() || renderNode.getWidth() != width || renderNode.getHeight() != height;
     }
 
     public RecordingCanvas beginRecording(int width, int height) {
@@ -103,8 +108,9 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
 
         inRecording = true;
 
-        renderNode.setPosition(0, 0, width, height);
-        recordingCanvas = renderNode.beginRecording(width, height);
+        final RenderNode node = ensureRenderNode();
+        node.setPosition(0, 0, width, height);
+        recordingCanvas = node.beginRecording(width, height);
         return recordingCanvas;
     }
 
@@ -113,7 +119,7 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
             throw new IllegalStateException();
         }
 
-        renderNode.endRecording();
+        ensureRenderNode().endRecording();
         inRecording = false;
         recordingCanvas = null;
     }
@@ -151,7 +157,7 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
             glassCaptureSourceCanvas.draw(canvas, left, top, right, bottom);
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && scrollableNoiseSuppressor != null) {
             scrollableNoiseSuppressor.drawInline(canvas, scrollableNoiseSuppressorIndex);
-        } else {
+        } else if (renderNode != null) {
             canvas.drawRenderNode(renderNode);
         }
 

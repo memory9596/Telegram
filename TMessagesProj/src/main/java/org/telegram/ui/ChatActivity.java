@@ -3751,6 +3751,7 @@ public class ChatActivity extends BaseFragment implements
         final GlassEngine glassEngine = getGlassEngine();
         if (parentChatActivity == null) {
             glassEngine.setGlassInvalidationListener(this::invalidateBlurCaptures);
+            glassEngine.setScrollCapturePacing(4, 16L);
             if (scrollableViewNoiseSuppressor != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 glassEngine.addNoiseSuppressor(scrollableViewNoiseSuppressor);
             }
@@ -18987,19 +18988,6 @@ public class ChatActivity extends BaseFragment implements
                         }
                         blurCanvas.restore();
                         chatListView.drawChild(blurCanvas, child, drawingTime);
-                        if (cell.hasOutboundsContent()) {
-                            blurCanvas.save();
-                            blurCanvas.translate(cell.getX(), cell.getY());
-                            cell.drawOutboundsContent(blurCanvas);
-                            blurCanvas.restore();
-                        }
-                    } else if (child instanceof ChatActionCell) {
-                        ChatActionCell cell = (ChatActionCell) child;
-                        chatListView.drawChild(blurCanvas, child, drawingTime);
-                        blurCanvas.save();
-                        blurCanvas.translate(child.getX(), child.getY());
-                        cell.drawOutboundsContent(blurCanvas);
-                        blurCanvas.restore();
                     } else {
                         chatListView.drawChild(blurCanvas, child, drawingTime);
                     }
@@ -49263,7 +49251,8 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void invalidateBlurCaptures(int flags) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || scrollableViewNoiseSuppressor == null) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || scrollableViewNoiseSuppressor == null
+                || !GlassEngine.getCurrentGlassSettings().isBlurEnabled) {
             return;
         }
 
