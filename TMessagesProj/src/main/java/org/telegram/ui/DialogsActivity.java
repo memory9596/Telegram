@@ -7030,16 +7030,15 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             blurredView.setVisibility(View.GONE);
             blurredView.setBackground(null);
         }
-        if (viewPages != null) {
-            for (int a = 0; a < viewPages.length; a++) {
-                viewPages[a].dialogsAdapter.notifyDataSetChanged();
-            }
-        }
         if (resortAfterTopicsPending) {
             resortAfterTopicsPending = false;
             getMessagesController().sortDialogs(null);
-            if (viewPages != null) {
-                for (int a = 0; a < viewPages.length; a++) {
+        }
+        if (viewPages != null) {
+            for (int a = 0; a < viewPages.length; a++) {
+                if (viewPages[a].getVisibility() == View.VISIBLE && viewPages[a].listView != null && viewPages[a].listView.getChildCount() > 0) {
+                    viewPages[a].dialogsAdapter.updateList(null);
+                } else {
                     viewPages[a].dialogsAdapter.notifyDataSetChanged();
                 }
             }

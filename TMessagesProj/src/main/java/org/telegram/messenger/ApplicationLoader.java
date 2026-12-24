@@ -72,7 +72,7 @@ public class ApplicationLoader extends Application {
     public static volatile boolean mainInterfaceStopped = true;
     public static volatile boolean externalInterfacePaused = true;
     public static volatile boolean mainInterfacePausedStageQueue = true;
-    public static boolean canDrawOverlays;
+    public static volatile boolean canDrawOverlays;
     public static volatile long mainInterfacePausedStageQueueTime;
 
     private static PushListenerController.IPushListenerServiceProvider pushProvider;
@@ -351,7 +351,7 @@ public class ApplicationLoader extends Application {
                 boolean wasInBackground = isBackground();
                 super.onActivityStarted(activity);
                 if (wasInBackground) {
-                    ensureCurrentNetworkGet(true);
+                    Utilities.globalQueue.postRunnable(() -> ensureCurrentNetworkGet(true));
                     SimBindController.onAppForeground();
                 }
             }
@@ -458,27 +458,37 @@ public class ApplicationLoader extends Application {
         lastNetworkCheck = now;
     }
 
+    private static final Object networkLock = new Object();
+
     private static void ensureCurrentNetworkGet(boolean force) {
         if (force || currentNetworkInfo == null) {
             try {
-                if (connectivityManager == null) {
-                    connectivityManager = (ConnectivityManager) ApplicationLoader.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+                ConnectivityManager cm = connectivityManager;
+                if (cm == null) {
+                    cm = (ConnectivityManager) ApplicationLoader.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+                    connectivityManager = cm;
                 }
-                currentNetworkInfo = connectivityManager.getActiveNetworkInfo();
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    if (networkCallback == null) {
-                        networkCallback = new ConnectivityManager.NetworkCallback() {
-                            @Override
-                            public void onAvailable(@NonNull Network network) {
-                                lastKnownNetworkType = -1;
-                            }
+                if (cm == null) {
+                    return;
+                }
+                currentNetworkInfo = cm.getActiveNetworkInfo();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && networkCallback == null) {
+                    synchronized (networkLock) {
+                        if (networkCallback == null) {
+                            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                                @Override
+                                public void onAvailable(@NonNull Network network) {
+                                    lastKnownNetworkType = -1;
+                                }
 
-                            @Override
-                            public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities networkCapabilities) {
-                                lastKnownNetworkType = -1;
-                            }
-                        };
-                        connectivityManager.registerDefaultNetworkCallback(networkCallback);
+                                @Override
+                                public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities networkCapabilities) {
+                                    lastKnownNetworkType = -1;
+                                }
+                            };
+                            cm.registerDefaultNetworkCallback(cb);
+                            networkCallback = cb;
+                        }
                     }
                 }
             } catch (Throwable ignore) {

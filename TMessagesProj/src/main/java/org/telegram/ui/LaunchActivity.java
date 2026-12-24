@@ -7002,12 +7002,19 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     private boolean isStarted;
 
+    private final Runnable bindCustomTabsRunnable = () -> {
+        if (isStarted && !isFinishing()) {
+            Browser.bindCustomTabsService(this);
+        }
+    };
+
     @Override
     protected void onStart() {
         super.onStart();
         isStarted = true;
         PipCoordinator.getInstance().onActivityStart(this);
-        Browser.bindCustomTabsService(this);
+        AndroidUtilities.cancelRunOnUIThread(bindCustomTabsRunnable);
+        AndroidUtilities.runOnUIThread(bindCustomTabsRunnable, 350);
         ApplicationLoader.mainInterfaceStopped = false;
         GroupCallPip.updateVisibility(this);
         if (GroupCallActivity.groupCallInstance != null) {
@@ -7023,6 +7030,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         super.onStop();
         GramWalletStorageAuth.onActivityStopped(this);
         isStarted = false;
+        AndroidUtilities.cancelRunOnUIThread(bindCustomTabsRunnable);
         PipCoordinator.getInstance().onActivityStop(this);
         if (PhotoViewer.hasInstance()) {
             final PhotoViewer viewer = PhotoViewer.getInstance();
@@ -7290,7 +7298,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         MediaController.getInstance().setFeedbackView(feedbackView = actionBarLayout.getView(), true);
         ApplicationLoader.mainInterfacePaused = false;
         org.telegram.messenger.FileDownloadTasks.onAppForeground();
-        MessagesController.getInstance(currentAccount).sortDialogs(null);
+        MessagesController.getInstance(currentAccount).sortDialogsIfNeeded();
         showLanguageAlert(false);
         Utilities.stageQueue.postRunnable(() -> {
             ApplicationLoader.mainInterfacePausedStageQueue = false;
@@ -7339,9 +7347,20 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         checkAppUpdate(false, null);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            ApplicationLoader.canDrawOverlays = Settings.canDrawOverlays(this);
+            Utilities.globalQueue.postRunnable(() -> {
+                final boolean canDraw = Settings.canDrawOverlays(this);
+                ApplicationLoader.canDrawOverlays = canDraw;
+                if (VoIPPiPView.getInstance() != null) {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (isResumed && !isFinishing()) {
+                            VoIPPiPView.checkWindowType(this);
+                        }
+                    });
+                }
+            });
+        } else {
+            VoIPPiPView.checkWindowType(this);
         }
-        VoIPPiPView.checkWindowType(this);
         if (VoIPFragment.getInstance() != null) {
             VoIPFragment.onResume();
         } else if (VoIPPiPView.getInstance() != null) {

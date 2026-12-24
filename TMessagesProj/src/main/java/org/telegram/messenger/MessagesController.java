@@ -20222,7 +20222,33 @@ public class MessagesController extends BaseController implements NotificationCe
         return notificationsPreferences.getBoolean("sound_enabled_" + NotificationsController.getSharedPrefKey(dialogId, topicId), true);
     }
 
+    private boolean pendingSortDialogsWhilePaused;
+    // Strictly confined to the main thread during sortDialogs().
+    private LongSparseArray<Boolean> sortMutedCache;
+
+    private static boolean isMainThread() {
+        Looper mainLooper = Looper.getMainLooper();
+        return mainLooper != null && mainLooper.isCurrentThread();
+    }
+
+    public void sortDialogsIfNeeded() {
+        if (pendingSortDialogsWhilePaused) {
+            sortDialogs(null);
+        }
+    }
+
     public boolean isDialogMuted(long dialogId, long topicId, TLRPC.Chat chat) {
+        final LongSparseArray<Boolean> mutedCache = topicId == 0 && chat == null && isMainThread() ? sortMutedCache : null;
+        if (mutedCache != null) {
+            int idx = mutedCache.indexOfKey(dialogId);
+            if (idx >= 0) {
+                Boolean cached = mutedCache.valueAt(idx);
+                if (cached != null) {
+                    return cached;
+                }
+            }
+        }
+        final boolean result;
         int mute_type = notificationsPreferences.getInt("notify2_" + NotificationsController.getSharedPrefKey(dialogId, topicId), -1);
         if (mute_type == -1) {
             Boolean forceChannel;
@@ -20232,20 +20258,22 @@ public class MessagesController extends BaseController implements NotificationCe
                 forceChannel = null;
             }
             if (topicId != 0) {
-                return isDialogMuted(dialogId, 0, chat);
+                result = isDialogMuted(dialogId, 0, chat);
             } else {
-                return !getNotificationsController().isGlobalNotificationsEnabled(dialogId, forceChannel, false, false);
+                result = !getNotificationsController().isGlobalNotificationsEnabled(dialogId, forceChannel, false, false);
             }
-        }
-        if (mute_type == 2) {
-            return true;
+        } else if (mute_type == 2) {
+            result = true;
         } else if (mute_type == 3) {
             int mute_until = notificationsPreferences.getInt("notifyuntil_" + NotificationsController.getSharedPrefKey(dialogId, topicId), 0);
-            if (mute_until >= getConnectionsManager().getCurrentTime()) {
-                return true;
-            }
+            result = mute_until >= getConnectionsManager().getCurrentTime();
+        } else {
+            result = false;
         }
-        return false;
+        if (mutedCache != null) {
+            mutedCache.put(dialogId, result);
+        }
+        return result;
     }
 
     public void markReactionsAsRead(long dialogId, long topicId) {
@@ -21035,8 +21063,25 @@ public class MessagesController extends BaseController implements NotificationCe
     
     public void sortDialogs(LongSparseArray<TLRPC.Chat> chatsDict) {
         if (chatsDict == null && ApplicationLoader.mainInterfacePaused) {
+            pendingSortDialogsWhilePaused = true;
             return;
         }
+        pendingSortDialogsWhilePaused = false;
+        final boolean mainThread = isMainThread();
+        final LongSparseArray<Boolean> prevMutedCache = mainThread ? sortMutedCache : null;
+        if (mainThread && prevMutedCache == null) {
+            sortMutedCache = new LongSparseArray<>(Math.max(16, allDialogs.size()));
+        }
+        try {
+            sortDialogsInternal(chatsDict);
+        } finally {
+            if (mainThread) {
+                sortMutedCache = prevMutedCache;
+            }
+        }
+    }
+
+    private void sortDialogsInternal(LongSparseArray<TLRPC.Chat> chatsDict) {
         dialogsServerOnly.clear();
         dialogsCanAddUsers.clear();
         dialogsMyGroups.clear();
