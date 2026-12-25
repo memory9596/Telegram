@@ -195,6 +195,13 @@ public final class PipSession {
         }
     }
 
+    /** Only the video position in the primary window changed, not playback or availability. */
+    public void invalidatePrimaryRect() {
+        if (state == STATE_PRIMARY) {
+            coordinator.invalidatePrimaryRect(this);
+        }
+    }
+
     /** Playback state, size or availability changed. */
     public void invalidate() {
         if (floating != null) {

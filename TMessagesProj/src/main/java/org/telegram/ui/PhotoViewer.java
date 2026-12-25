@@ -5364,6 +5364,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             playerCaptions.destroy();
             playerCaptions = null;
         }
+        if (pendingSystemPipTarget != null) {
+            detachSystemPipWindow();
+        }
         parentActivity = activity;
         activityContext = new ContextThemeWrapper(parentActivity, R.style.Theme_TMessages);
         touchSlop = ViewConfiguration.get(parentActivity).getScaledTouchSlop();
@@ -11526,9 +11529,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                         }
                         videoWidth = (int) (width * pixelWidthHeightRatio);
                         videoHeight = (int) (height * pixelWidthHeightRatio);
-                        invalidatePipSession();
-
                         aspectRatioFrameLayout.setAspectRatio(height == 0 ? 1 : (width * pixelWidthHeightRatio) / height, unappliedRotationDegrees);
+                        invalidatePipSession();
                         if (videoTextureView instanceof VideoEditTextureView) {
                             StoryEntry.HDRInfo hdrInfo = videoPlayer.getHDRStaticInfo(null);
                             ((VideoEditTextureView) videoTextureView).setHDRInfo(hdrInfo);
@@ -20869,9 +20871,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             return;
         }
 
+        final int imageInsetX = padImageForHorizontalInsets ? getLeftInset() / 2 - getRightInset() / 2 : 0;
         if (padImageForHorizontalInsets) {
             canvas.save();
-            canvas.translate(getLeftInset() / 2 - getRightInset() / 2, 0);
+            canvas.translate(imageInsetX, 0);
         }
 
         currentCropScale = 1.0f;
@@ -21098,8 +21101,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 drawCenterImage = true;
             }
         }
-        if (!drawTextureView) {
-            pipVideoRectValid = false;
+        if (!drawTextureView && !pipVideoRect.isEmpty()) {
+            pipVideoRect.setEmpty();
+            schedulePipVideoRectUpdate();
         }
         centerImageTransformLocked = false;
         centerImageTransform.reset();
@@ -21325,6 +21329,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 maskPaintView.setTransform(currentScale, currentTranslationX, currentTranslationY, currentRotation, bitmapWidth * scaleToFitX, bitmapHeight * scaleToFitX);
             }
 
+            if (drawTextureView) {
+                // Capture the same transform before drawing the cover changes its origin.
+                updatePipVideoRect(imageInsetX, -width / 2, -height / 2, originalWidth * scale, originalHeight * scale);
+            }
             if (drawCenterImage && !usedSurfaceView) {
                 drawCenterImageInternal(canvas, currentMirror, alpha);
             }
@@ -21357,7 +21365,6 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 if (videoSurfaceView != null && waitingForDraw == 0 && !changingTextureView && !switchingInlineMode && !pipAnimationInProgress && videoSurfaceView.getVisibility() != View.VISIBLE) {
                     videoSurfaceView.setVisibility(View.VISIBLE);
                 }
-                updatePipVideoRect(containerWidth / 2f + getAdditionX(currentEditMode) + translateX, containerHeight / 2f + getAdditionY(currentEditMode) + currentTranslationY + (currentEditMode != EDIT_MODE_PAINT ? currentPanTranslationY : 0), width * (currentScale - scaleDiff), height * (currentScale - scaleDiff));
                 if (!usedSurfaceView || firstFrameRendered) {
                     aspectRatioFrameLayout.draw(canvas);
                     if (framesRewinder != null) {
@@ -24818,6 +24825,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     }
 
     private void releasePipSession() {
+        resetPipVideoRect();
         if (pipSession != null && pipSession.getState() == PipSession.STATE_PRIMARY) {
             final PipSession session = pipSession;
             pipSession = null;
@@ -24831,31 +24839,90 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         }
     }
 
-    /**
-     * Where the video frame is drawn, in containerView coordinates. The viewer draws the frame
-     * itself (fit, zoom, pan), so the views' own bounds do not say where it is on screen. Used as
-     * the system PiP source rect hint, which the system takes from the last params set before
-     * auto-enter: refresh the params when it moves (coalesced, animations move it every frame).
-     */
-    private final RectF pipVideoRect = new RectF();
-    private boolean pipVideoRectValid;
+    // The viewer draws the video itself (insets, fit, zoom, pan). Its view bounds
+    // are not its rendered bounds. Keep the rounded screen rect of the latest draw.
+    private final RectF pipDrawRect = new RectF();
+    private final Rect pipVideoRect = new Rect();
+    private final int[] pipLocation = new int[2];
     private boolean pipVideoRectUpdateScheduled;
+    private boolean pipVideoRectBecameVisible;
     private final Runnable pipVideoRectUpdate = () -> {
         pipVideoRectUpdateScheduled = false;
-        invalidatePipSession();
+        final boolean first = pipVideoRectBecameVisible;
+        pipVideoRectBecameVisible = false;
+        if (pipSession != null && pipSession.getState() == PipSession.STATE_PRIMARY) {
+            if (first) {
+                // The viewer may have finished opening since registration.
+                pipSession.invalidate();
+            } else {
+                pipSession.invalidatePrimaryRect();
+            }
+        }
     };
 
-    private void updatePipVideoRect(float centerX, float centerY, float width, float height) {
-        final float left = centerX - width / 2f, top = centerY - height / 2f;
-        if (pipVideoRectValid && Math.abs(pipVideoRect.left - left) < 1 && Math.abs(pipVideoRect.top - top) < 1
-                && Math.abs(pipVideoRect.width() - width) < 1 && Math.abs(pipVideoRect.height() - height) < 1) {
+    private void updatePipVideoRect(int insetX, int left, int top, float width, float height) {
+        if (pipSession == null || pipSession.getState() != PipSession.STATE_PRIMARY || !pipContent.isPrimaryVisible()) {
             return;
         }
-        pipVideoRect.set(left, top, left + width, top + height);
-        pipVideoRectValid = true;
+        pipDrawRect.set(left, top, left + width, top + height);
+        centerImageTransform.mapRect(pipDrawRect);
+        containerView.getLocationOnScreen(pipLocation);
+        pipDrawRect.offset(insetX + pipLocation[0], pipLocation[1]);
+        final int l = Math.round(pipDrawRect.left), t = Math.round(pipDrawRect.top);
+        final int r = Math.round(pipDrawRect.right), b = Math.round(pipDrawRect.bottom);
+        if (pipVideoRect.left == l && pipVideoRect.top == t && pipVideoRect.right == r && pipVideoRect.bottom == b) {
+            return;
+        }
+        pipVideoRectBecameVisible |= pipVideoRect.isEmpty();
+        pipVideoRect.set(l, t, r, b);
+        schedulePipVideoRectUpdate();
+    }
+
+    private void schedulePipVideoRectUpdate() {
+        // Coalesce draws in one traversal, but do not leave auto-enter a stale hint for 150 ms.
         if (pipSession != null && !pipVideoRectUpdateScheduled) {
             pipVideoRectUpdateScheduled = true;
-            AndroidUtilities.runOnUIThread(pipVideoRectUpdate, 150);
+            AndroidUtilities.runOnUIThread(pipVideoRectUpdate);
+        }
+    }
+
+    private void resetPipVideoRect() {
+        pipVideoRect.setEmpty();
+        pipVideoRectBecameVisible = false;
+        if (pipVideoRectUpdateScheduled) {
+            AndroidUtilities.cancelRunOnUIThread(pipVideoRectUpdate);
+            pipVideoRectUpdateScheduled = false;
+        }
+    }
+
+    private PipTextureView pendingSystemPipTarget;
+    private final Rect pipHandoffRect = new Rect();
+    private final View.OnLayoutChangeListener pipTargetLayoutListener = (v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+        if (windowView != null) {
+            windowView.invalidate();
+        }
+    };
+
+    private void cancelSystemPipHandoff() {
+        if (pendingSystemPipTarget != null) {
+            pendingSystemPipTarget.setFirstFrameCallback(null);
+            pendingSystemPipTarget.removeOnLayoutChangeListener(pipTargetLayoutListener);
+            pendingSystemPipTarget = null;
+            if (windowView != null) {
+                windowView.invalidate();
+            }
+        }
+    }
+
+    private void detachSystemPipWindow() {
+        cancelSystemPipHandoff();
+        try {
+            if (windowView != null && windowView.getParent() != null) {
+                WindowManager wm = (WindowManager) parentActivity.getSystemService(Context.WINDOW_SERVICE);
+                wm.removeViewImmediate(windowView);
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
         }
     }
 
@@ -25128,43 +25195,39 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
         @Override
         public void getPrimaryVideoRect(@NonNull Rect outScreenRect) {
-            if (!pipVideoRectValid || containerView == null || !containerView.isAttachedToWindow()) {
+            if (containerView == null || !containerView.isAttachedToWindow()) {
                 outScreenRect.setEmpty();
-                return;
+            } else {
+                outScreenRect.set(pipVideoRect);
             }
-            final int[] location = new int[2];
-            containerView.getLocationOnScreen(location);
-            outScreenRect.set(
-                Math.round(pipVideoRect.left + location[0]), Math.round(pipVideoRect.top + location[1]),
-                Math.round(pipVideoRect.right + location[0]), Math.round(pipVideoRect.bottom + location[1])
-            );
         }
 
         @Override
         public void releasePrimary(@NonNull PipTextureView target) {
             pipPrimaryHidden = true;
-            if (usedSurfaceView) {
-                if (videoPlayer != null) {
-                    videoPlayer.setSurfaceView(null);
-                    videoPlayer.setTextureView(null);
-                    videoPlayer.setTextureView(target);
-                }
-            } else if (videoTextureView != null) {
-                if (videoPlayer != null) {
-                    videoPlayer.setTextureView(null);
-                }
-                AndroidUtilities.removeFromParent(videoTextureView);
-                if (videoPlayer != null) {
-                    videoPlayer.setTextureView(target);
-                }
+            // The viewer is a separate window above the activity. Keep its last buffer
+            // attached, without chrome, until the activity has actually drawn a frame.
+            if (videoPlayer != null && windowView != null && windowView.isAttachedToWindow()
+                    && aspectRatioFrameLayout != null && (usedSurfaceView ? firstFrameRendered : textureUploaded)
+                    && target.getSystemVideoBounds(pipHandoffRect)) {
+                pendingSystemPipTarget = target;
+                windowView.invalidate();
+                target.addOnLayoutChangeListener(pipTargetLayoutListener);
+                target.setFirstFrameCallback(() -> AndroidUtilities.runOnUIThread(() -> {
+                    // Do not remove a window during draw, or after a quick return / new entry.
+                    if (pendingSystemPipTarget == target) {
+                        detachSystemPipWindow();
+                    }
+                }));
             }
-            try {
-                if (windowView != null && windowView.getParent() != null) {
-                    WindowManager wm = (WindowManager) parentActivity.getSystemService(Context.WINDOW_SERVICE);
-                    wm.removeViewImmediate(windowView);
+            if (videoPlayer != null) {
+                if (usedSurfaceView) {
+                    videoPlayer.setSurfaceView(null);
                 }
-            } catch (Exception e) {
-                FileLog.e(e);
+                videoPlayer.setTextureView(target);
+            }
+            if (pendingSystemPipTarget == null) {
+                detachSystemPipWindow();
             }
         }
 
@@ -25175,6 +25238,11 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
         @Override
         public void restorePrimary(@NonNull SurfaceTexture surfaceTexture, @Nullable Bitmap lastFrame) {
+            // A target with no frame yet cannot provide a paused-frame placeholder.
+            if (pendingSystemPipTarget != null) {
+                lastFrame = null;
+            }
+            cancelSystemPipHandoff();
             pipPrimaryHidden = false;
             try {
                 if (windowView != null && windowView.getParent() == null) {
@@ -25196,8 +25264,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 }
                 surfaceTexture.release();
                 if (videoTextureView != null && aspectRatioFrameLayout != null) {
-                    AndroidUtilities.removeFromParent(videoTextureView);
-                    aspectRatioFrameLayout.addView(videoTextureView, 0, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER));
+                    if (videoTextureView.getParent() != aspectRatioFrameLayout) {
+                        AndroidUtilities.removeFromParent(videoTextureView);
+                        aspectRatioFrameLayout.addView(videoTextureView, 0, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER));
+                    }
                     if (videoPlayer != null) {
                         videoPlayer.setTextureView(videoTextureView);
                         if (lastFrame != null && !videoPlayer.isPlaying()) {
@@ -25215,6 +25285,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
         @Override
         public void onDismissed() {
+            cancelSystemPipHandoff();
+            resetPipVideoRect();
             pipSession = null;
             if (PipInstance == PhotoViewer.this) {
                 destroyPhotoViewer();
@@ -25425,6 +25497,11 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
         @Override
         protected void onDetachedFromWindow() {
+            if (windowView == this) {
+                cancelSystemPipHandoff();
+                // The first draw after reattachment must publish a hint even at the same size.
+                resetPipVideoRect();
+            }
             if (unregisterBackCallback != null) {
                 unregisterBackCallback.run();
                 unregisterBackCallback = null;
@@ -25477,6 +25554,22 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         @Override
         public void draw(@NonNull Canvas canvas) {
             if (windowViewSkipRender) {
+                return;
+            }
+            if (pendingSystemPipTarget != null) {
+                // Android 15+ starts this pass from isTransitioningToPip(). Draw only the
+                // existing video layer, not the title, scrubbing controls or other overlays.
+                canvas.drawColor(Color.BLACK);
+                if (aspectRatioFrameLayout != null && aspectRatioFrameLayout.getWidth() > 0 && aspectRatioFrameLayout.getHeight() > 0
+                        && pendingSystemPipTarget.getSystemVideoBounds(pipHandoffRect)) {
+                    getLocationOnScreen(pipLocation);
+                    canvas.save();
+                    canvas.translate(pipHandoffRect.left - pipLocation[0], pipHandoffRect.top - pipLocation[1]);
+                    canvas.scale((float) pipHandoffRect.width() / aspectRatioFrameLayout.getWidth(),
+                            (float) pipHandoffRect.height() / aspectRatioFrameLayout.getHeight());
+                    aspectRatioFrameLayout.draw(canvas);
+                    canvas.restore();
+                }
                 return;
             }
             super.draw(canvas);
