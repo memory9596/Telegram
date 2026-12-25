@@ -38,7 +38,7 @@ public class ChatActivityActionsButtonsLayout extends LinearLayout {
     private final Theme.ResourcesProvider resourcesProvider;
 
     private final ButtonHolder replyButton = new ButtonHolder();
-    private final ButtonHolder forwardButton = new ButtonHolder();
+    private final ButtonHolder quickShareButton = new ButtonHolder();
 
     public ChatActivityActionsButtonsLayout(@NonNull Context context,
                                             Theme.ResourcesProvider resourcesProvider,
@@ -53,52 +53,45 @@ public class ChatActivityActionsButtonsLayout extends LinearLayout {
         replyButton.button.setOnClickListener(v -> {});
         ScaleStateListAnimator.apply(replyButton.button, .065f, 2f);
 
-        forwardButton.button = ChatActivityBlurredRoundButton.create(
+        quickShareButton.button = ChatActivityBlurredRoundButton.create(
             context, blurredBackgroundDrawableViewFactory, colorProvider, resourcesProvider
         );
-        forwardButton.button.setOnClickListener(v -> {});
-        ScaleStateListAnimator.apply(forwardButton.button, .065f, 2f);
+        quickShareButton.button.setOnClickListener(v -> {});
+        ScaleStateListAnimator.apply(quickShareButton.button, .065f, 2f);
 
         addTextView(replyButton, LocaleController.getString(R.string.Reply), R.drawable.input_reply, false);
-        addTextView(forwardButton, LocaleController.getString(R.string.Forward), R.drawable.input_forward, true);
+        addTextView(quickShareButton, LocaleController.getString(R.string.QuickShare), R.drawable.msg_share, true);
 
         setOrientation(HORIZONTAL);
         setClipChildren(false);
 
         addView(replyButton.button, LayoutHelper.createLinear(0, 56, 1f, 1, 0, -1, 0));
-        addView(forwardButton.button, LayoutHelper.createLinear(0, 56, 1f, -1, 0, 1, 0));
+        addView(quickShareButton.button, LayoutHelper.createLinear(0, 56, 1f, -1, 0, 1, 0));
     }
 
     public void setReplyButtonOnClickListener(View.OnClickListener listener) {
         replyButton.button.setOnClickListener(listener);
     }
 
-    public void setForwardButtonOnClickListener(View.OnClickListener listener) {
-        forwardButton.button.setOnClickListener(listener);
-    }
-
-    public View getForwardButton() {
-        return forwardButton.button;
+    public void setQuickShareButtonOnClickListener(View.OnClickListener listener) {
+        quickShareButton.button.setOnClickListener(listener);
     }
 
     private void addTextView(ButtonHolder button, String text, @DrawableRes int iconRes, boolean iconLeft) {
-        TextView forwardButton = new TextView(getContext());
-        forwardButton.setText(text);
-        forwardButton.setGravity(Gravity.CENTER_VERTICAL);
-        forwardButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-        forwardButton.setPadding(AndroidUtilities.dp(21), 0, AndroidUtilities.dp(21), 0);
-        forwardButton.setCompoundDrawablePadding(AndroidUtilities.dp(6));
-        ThemeBind.textColor(forwardButton, Theme.key_glass_defaultText, resourcesProvider);
-        forwardButton.setTypeface(AndroidUtilities.bold());
+        TextView textView = new TextView(getContext());
+        textView.setText(text);
+        textView.setGravity(Gravity.CENTER_VERTICAL);
+        textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        textView.setPadding(AndroidUtilities.dp(21), 0, AndroidUtilities.dp(21), 0);
+        textView.setCompoundDrawablePadding(AndroidUtilities.dp(6));
+        ThemeBind.textColor(textView, Theme.key_glass_defaultText, resourcesProvider);
+        textView.setTypeface(AndroidUtilities.bold());
         Drawable image = getContext().getResources().getDrawable(iconRes).mutate();
         ThemeBind.drawableColorFilter(this, image, Theme.key_glass_defaultIcon, resourcesProvider, PorterDuff.Mode.MULTIPLY);
-        forwardButton.setCompoundDrawablesWithIntrinsicBounds(iconLeft ? image : null, null, iconLeft ? null : image, null);
+        textView.setCompoundDrawablesWithIntrinsicBounds(iconLeft ? image : null, null, iconLeft ? null : image, null);
 
-        button.textView = forwardButton;
-        button.button.addView(forwardButton, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
-        /*if (getDialogId() == UserObject.VERIFY) {
-            forwardButton.setVisibility(View.GONE);
-        }*/
+        button.textView = textView;
+        button.button.addView(textView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
     }
 
 
@@ -111,23 +104,14 @@ public class ChatActivityActionsButtonsLayout extends LinearLayout {
         replyButton.button.setEnabled(enabled);
     }
 
-    public void showForwardButton(boolean visible, boolean animated) {
-        forwardButton.visibilityAnimator.setValue(visible, animated);
+    public void setQuickShareButtonEnabled(boolean enabled, boolean animated) {
+        quickShareButton.enabledAnimator.setValue(enabled, animated);
+        quickShareButton.button.setEnabled(enabled);
     }
-
-    public void setForwardButtonEnabled(boolean enabled, boolean animated) {
-        forwardButton.enabledAnimator.setValue(enabled, animated);
-        forwardButton.button.setEnabled(enabled);
-    }
-
-
-
-
-
 
     public void updateColors() {
         replyButton.button.updateColors();
-        forwardButton.button.updateColors();
+        quickShareButton.button.updateColors();
     }
 
     @Override
@@ -145,7 +129,7 @@ public class ChatActivityActionsButtonsLayout extends LinearLayout {
     }
 
     private void checkButtonsPositionsAndVisibility() {
-        checkHolderPositionsAndVisibility(forwardButton);
+        checkHolderPositionsAndVisibility(quickShareButton);
         checkHolderPositionsAndVisibility(replyButton);
     }
 

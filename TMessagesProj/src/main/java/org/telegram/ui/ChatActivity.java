@@ -611,8 +611,6 @@ public class ChatActivity extends BaseFragment implements
     private HintView2 scheduledHint;
     private boolean scheduledHintShown;
     private boolean searchAsListHintShown;
-    private HintView2 fwdRestrictedTopHint;
-    private HintView2 fwdRestrictedBottomHint;
     private HintView2 slowModeHint;
     private HintView2 pollHintView;
     private HintView2 timerHintView;
@@ -811,7 +809,6 @@ public class ChatActivity extends BaseFragment implements
         updatePinnedTopicStarterMessage();
     }
 
-    private AnimatorSet forwardButtonAnimation;
 
     SparseIntArray dateObjectsStableIds = new SparseIntArray();
     SparseIntArray conversionObjectsStableIds = new SparseIntArray();
@@ -899,8 +896,6 @@ public class ChatActivity extends BaseFragment implements
     private SparseArray<MessageObject>[] selectedMessagesCanStarIds = new SparseArray[]{new SparseArray<>(), new SparseArray<>()};
     private boolean hasUnfavedSelected;
     private int cantDeleteMessagesCount;
-    private int cantForwardMessagesCount;
-    private int canForwardMessagesCount;
     private int canEditMessagesCount;
     private int canSpoilerMessagesCount;
     private int spoileredMessagesCount;
@@ -1788,7 +1783,6 @@ public class ChatActivity extends BaseFragment implements
     };
 
     private final static int copy = 10;
-    private final static int forward = 11;
     private final static int delete = 12;
     private final static int chat_enc_timer = 13;
     private final static int chat_menu_attach = 14;
@@ -3908,8 +3902,6 @@ public class ChatActivity extends BaseFragment implements
         canEditMessagesCount = 0;
         canSpoilerMessagesCount = 0;
         spoileredMessagesCount = 0;
-        cantForwardMessagesCount = 0;
-        canForwardMessagesCount = 0;
         cantSaveMessagesCount = 0;
         canSaveMusicCount = 0;
         canSaveDocumentsCount = 0;
@@ -4010,17 +4002,8 @@ public class ChatActivity extends BaseFragment implements
                         return;
                     }
                     createDeleteMessagesAlert(null, null);
-                } else if (id == forward) {
-                    openForward(true);
                 } else if (id == quick_share) {
-                    if (cantForwardMessagesCount != 0 || isPeerNoForwards() || hasSelectedNoforwardsMessage()) return;
-                    ArrayList<MessageObject> msgs = new ArrayList<>();
-                    for (int a = 1; a >= 0; a--) {
-                        for (int b = 0; b < selectedMessagesIds[a].size(); b++) {
-                            msgs.add(selectedMessagesIds[a].valueAt(b));
-                        }
-                    }
-                    showQuickShare(msgs, msgs.isEmpty() ? null : msgs.get(0));
+                    quickShareSelectedMessages();
                 } else if (id == share) {
                     share();
                 } else if (id == open_direct) {
@@ -8437,7 +8420,7 @@ public class ChatActivity extends BaseFragment implements
         }
 
         actionsButtonsLayout = new ChatActivityActionsButtonsLayout(context, resourceProvider, blurredBackgroundButtonsColorProvider, glassBackgroundDrawableFactory);
-        actionsButtonsLayout.setForwardButtonOnClickListener(v -> openForward(false));
+        actionsButtonsLayout.setQuickShareButtonOnClickListener(v -> quickShareSelectedMessages());
         actionsButtonsLayout.setReplyButtonOnClickListener(v -> {
             MessageObject messageObject = null;
             for (int a = 1; a >= 0; a--) {
@@ -11194,7 +11177,6 @@ public class ChatActivity extends BaseFragment implements
             actionModeViews.add(actionMode.addItemWithWidth(star, R.drawable.msg_fave, dp(48), LocaleController.getString(R.string.AddToFavorites)));
             actionModeViews.add(actionMode.addItemWithWidth(copy, R.drawable.msg_copy, dp(48), LocaleController.getString(R.string.Copy)));
             if (!isSavedMessages && getDialogId() != UserObject.VERIFY) {
-                actionModeViews.add(actionMode.addItemWithWidth(forward, R.drawable.msg_forward, dp(48), LocaleController.getString(R.string.Forward)));
                 actionModeViews.add(actionMode.addItemWithWidth(quick_share, R.drawable.msg_share, dp(48), LocaleController.getString(R.string.QuickShare)));
             }
             actionModeViews.add(actionMode.addItemWithWidth(share, R.drawable.msg_shareout, dp(48), LocaleController.getString(R.string.ShareFile)));
@@ -13193,6 +13175,35 @@ public class ChatActivity extends BaseFragment implements
         updateSelectedMessageReactions();
     }
 
+    private boolean canQuickShareSelectedMessages() {
+        if (!hasSelectedMessages() || isReport() || currentEncryptedChat != null || chatMode == MODE_SCHEDULED
+                || getDialogId() == UserObject.VERIFY || isPeerNoForwards()) {
+            return false;
+        }
+        for (int a = 0; a < selectedMessagesIds.length; a++) {
+            for (int b = 0; b < selectedMessagesIds[a].size(); b++) {
+                MessageObject message = selectedMessagesIds[a].valueAt(b);
+                if (message == null || message.messageOwner == null || !message.canForwardMessage()) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private void quickShareSelectedMessages() {
+        if (actionBar == null || !actionBar.isActionModeShowed() || !canQuickShareSelectedMessages()) {
+            return;
+        }
+        ArrayList<MessageObject> msgs = new ArrayList<>();
+        for (int a = 1; a >= 0; a--) {
+            for (int b = 0; b < selectedMessagesIds[a].size(); b++) {
+                msgs.add(selectedMessagesIds[a].valueAt(b));
+            }
+        }
+        showQuickShare(msgs, msgs.get(0));
+    }
+
     private void showQuickShare(ArrayList<MessageObject> msgs, MessageObject primaryForStory) {
         if (msgs == null || msgs.isEmpty() || isFinished || isPaused || getParentActivity() == null
                 || fragmentView == null || visibleDialog != null || quickShareAlert != null || pendingQuickShareOpen != null) return;
@@ -13456,83 +13467,6 @@ public class ChatActivity extends BaseFragment implements
         if (sideControlsButtonsLayout != null) sideControlsButtonsLayout.setAlpha(1);
         contentView.invalidate();
         chatListView.invalidate();
-    }
-
-    private void openForward(boolean fromActionBar) {
-        if (isPeerNoForwards() || hasSelectedNoforwardsMessage()) {
-            // We should update text if user changed locale without re-opening chat activity
-            String str;
-            if (isPeerNoForwards()) {
-                if (getDialogId() > 0) {
-                    str = LocaleController.getString(R.string.ForwardsRestrictedInfoUser);
-                } else if (ChatObject.isChannel(currentChat) && !currentChat.megagroup) {
-                    str = LocaleController.getString(R.string.ForwardsRestrictedInfoChannel);
-                } else {
-                    str = LocaleController.getString(R.string.ForwardsRestrictedInfoGroup);
-                }
-            } else {
-                str = LocaleController.getString(R.string.ForwardsRestrictedInfoBot);
-            }
-            if (fromActionBar) {
-                if (fwdRestrictedTopHint == null) {
-                    SizeNotifierFrameLayout frameLayout = contentView;
-                    int index = frameLayout.indexOfChild(chatInputViewsContainer);
-                    if (index == -1) {
-                        return;
-                    }
-                    fwdRestrictedTopHint = addGlassHint(HintView2.DIRECTION_TOP, 310, false, index + 1);
-                }
-
-                fwdRestrictedTopHint.setText(str);
-                fwdRestrictedTopHint.showForView(actionBar.getActionMode().getItem(forward), true);
-            } else {
-                if (fwdRestrictedBottomHint == null) {
-                    SizeNotifierFrameLayout frameLayout = contentView;
-                    int index = frameLayout.indexOfChild(chatInputViewsContainer);
-                    if (index == -1) {
-                        return;
-                    }
-                    fwdRestrictedBottomHint = addGlassHint(HintView2.DIRECTION_BOTTOM, 310, false, index + 1);
-                }
-
-                fwdRestrictedBottomHint.setText(str);
-                fwdRestrictedBottomHint.showForView(actionsButtonsLayout.getForwardButton(), true);
-            }
-            return;
-        }
-        int hasPoll = 0;
-        boolean hasInvoice = false;
-        for (int a = 0; a < 2; a++) {
-            for (int b = 0; b < selectedMessagesIds[a].size(); b++) {
-                MessageObject messageObject = selectedMessagesIds[a].valueAt(b);
-                if (messageObject.isTodo()) {
-                    hasPoll = 3;
-                } else if (messageObject.isPoll()) {
-                    hasPoll = messageObject.isPublicPoll() ? 2 : 1;
-                    if (hasPoll == 2) {
-                        break;
-                    }
-                } else if (messageObject.isInvoice()) {
-                    hasInvoice = true;
-                }
-            }
-            if (hasPoll == 2) {
-                break;
-            }
-        }
-        if (selectionReactionsOverlay != null && selectionReactionsOverlay.isVisible()) {
-            selectionReactionsOverlay.setHiddenByScroll(true);
-        }
-        Bundle args = new Bundle();
-        args.putBoolean("onlySelect", true);
-        args.putInt("dialogsType", DialogsActivity.DIALOGS_TYPE_FORWARD);
-        args.putInt("messagesCount", canForwardMessagesCount);
-        args.putInt("hasPoll", hasPoll);
-        args.putBoolean("hasInvoice", hasInvoice);
-        args.putBoolean("canSelectTopics", true);
-        DialogsActivity fragment = new DialogsActivity(args);
-        fragment.setDelegate(ChatActivity.this);
-        presentFragment(fragment);
     }
 
     public void showBottomOverlayProgress(boolean show, boolean animated) {
@@ -14320,12 +14254,6 @@ public class ChatActivity extends BaseFragment implements
             if (scheduledHint != null) {
                 scheduledHint.hide();
             }
-        }
-        if (fwdRestrictedBottomHint != null) {
-            fwdRestrictedBottomHint.hide();
-        }
-        if (fwdRestrictedTopHint != null) {
-            fwdRestrictedTopHint.hide();
         }
         if (noSoundHintView != null) {
             noSoundHintView.hide();
@@ -20937,7 +20865,6 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void addToSelectedMessages(MessageObject messageObject, boolean outside, boolean last) {
-        int prevCantForwardCount = cantForwardMessagesCount;
         if (messageObject != null) {
             if (threadMessageObjects != null && threadMessageObjects.contains(messageObject) && !isThreadChat()) {
                 return;
@@ -20994,12 +20921,6 @@ public class ChatActivity extends BaseFragment implements
                     if (!messageObject.canDeleteMessage(chatMode == MODE_SCHEDULED, currentChat)) {
                         cantDeleteMessagesCount--;
                     }
-                    boolean noforwards = isPeerNoForwards();
-                    if (chatMode == MODE_SCHEDULED || !messageObject.canForwardMessage() || noforwards) {
-                        cantForwardMessagesCount--;
-                    } else {
-                        canForwardMessagesCount--;
-                    }
                     if (messageObject.isMusic() && canSaveSelectedMessage(messageObject)) {
                         canSaveMusicCount--;
                     } else if (messageObject.isDocument() && canSaveSelectedMessage(messageObject)) {
@@ -21037,12 +20958,6 @@ public class ChatActivity extends BaseFragment implements
                     if (!messageObject.canDeleteMessage(chatMode == MODE_SCHEDULED, currentChat)) {
                         cantDeleteMessagesCount++;
                     }
-                    boolean noforwards = isPeerNoForwards();
-                    if (chatMode == MODE_SCHEDULED || !messageObject.canForwardMessage() || noforwards) {
-                        cantForwardMessagesCount++;
-                    } else {
-                        canForwardMessagesCount++;
-                    }
                     if (messageObject.isMusic() && canSaveSelectedMessage(messageObject)) {
                         canSaveMusicCount++;
                     } else if (messageObject.isDocument() && canSaveSelectedMessage(messageObject)) {
@@ -21067,68 +20982,22 @@ public class ChatActivity extends BaseFragment implements
                 ActionBarMenuItem copyItem = actionBar.createActionMode().getItem(copy);
                 ActionBarMenuItem starItem = actionBar.createActionMode().getItem(star);
                 ActionBarMenuItem editItem = actionBar.createActionMode().getItem(edit);
-                ActionBarMenuItem forwardItem = actionBar.createActionMode().getItem(forward);
                 ActionBarMenuItem quickShareItem = actionBar.createActionMode().getItem(quick_share);
                 ActionBarMenuItem deleteItem = actionBar.createActionMode().getItem(delete);
                 ActionBarMenuItem tagItem = actionBar.createActionMode().getItem(tag_message);
                 ActionBarMenuItem shareItem = actionBar.createActionMode().getItem(share);
 
                 boolean noforwards = isPeerNoForwards() || hasSelectedNoforwardsMessage();
-                if (prevCantForwardCount == 0 && cantForwardMessagesCount != 0 || prevCantForwardCount != 0 && cantForwardMessagesCount == 0) {
-                    forwardButtonAnimation = new AnimatorSet();
-                    ArrayList<Animator> animators = new ArrayList<>();
-                    if (forwardItem != null) {
-                        forwardItem.setEnabled(cantForwardMessagesCount == 0 || noforwards);
-                        animators.add(ObjectAnimator.ofFloat(forwardItem, View.ALPHA, cantForwardMessagesCount == 0 ? 1.0f : 0.5f));
-
-                        if (noforwards && forwardItem.getBackground() != null) {
-                            forwardItem.setBackground(null);
-                        } else if (forwardItem.getBackground() == null) {
-                            ThemeBind.selectorBackground(forwardItem, Theme.createSelectorDrawable(getThemedColor(Theme.key_actionBarActionModeDefaultSelector), 5), null, ThemeBind.of(Theme.key_actionBarActionModeDefaultSelector), getResourceProvider());
-                        }
-                    }
-                    if (quickShareItem != null) {
-                        quickShareItem.setEnabled(cantForwardMessagesCount == 0 && !noforwards);
-                        animators.add(ObjectAnimator.ofFloat(quickShareItem, View.ALPHA, cantForwardMessagesCount == 0 ? 1.0f : 0.5f));
-
-                        if (noforwards && quickShareItem.getBackground() != null) {
-                            quickShareItem.setBackground(null);
-                        } else if (quickShareItem.getBackground() == null) {
-                            quickShareItem.setBackground(Theme.createSelectorDrawable(getThemedColor(Theme.key_actionBarActionModeDefaultSelector), 5));
-                        }
-                    }
-                    if (actionsButtonsLayout != null) {
-                        actionsButtonsLayout.setForwardButtonEnabled(cantForwardMessagesCount == 0 || noforwards, true);
-                    }
-                    forwardButtonAnimation.playTogether(animators);
-                    forwardButtonAnimation.setDuration(100);
-                    forwardButtonAnimation.addListener(new AnimatorListenerAdapter() {
-                        @Override
-                        public void onAnimationEnd(Animator animation) {
-                            forwardButtonAnimation = null;
-                        }
-                    });
-                    forwardButtonAnimation.start();
-                } else {
-                    if (forwardItem != null) {
-                        forwardItem.setEnabled(cantForwardMessagesCount == 0 || noforwards);
-                        forwardItem.setAlpha(cantForwardMessagesCount == 0 ? 1.0f : 0.5f);
-                        if (noforwards) {
-                        } else if (forwardItem.getBackground() == null) {
-                            ThemeBind.selectorBackground(forwardItem, Theme.createSelectorDrawable(getThemedColor(Theme.key_actionBarActionModeDefaultSelector), 3), null, ThemeBind.of(Theme.key_actionBarActionModeDefaultSelector), getResourceProvider());
-                        }
-                    }
-                    if (quickShareItem != null) {
-                        quickShareItem.setEnabled(cantForwardMessagesCount == 0 && !noforwards);
-                        quickShareItem.setAlpha(cantForwardMessagesCount == 0 ? 1.0f : 0.5f);
-                        if (noforwards) {
-                        } else if (quickShareItem.getBackground() == null) {
-                            quickShareItem.setBackground(Theme.createSelectorDrawable(getThemedColor(Theme.key_actionBarActionModeDefaultSelector), 3));
-                        }
-                    }
-                    if (actionsButtonsLayout != null) {
-                        actionsButtonsLayout.setForwardButtonEnabled(cantForwardMessagesCount == 0 || noforwards, false);
-                    }
+                final boolean canQuickShare = canQuickShareSelectedMessages();
+                if (quickShareItem != null && quickShareItem.isEnabled() != canQuickShare) {
+                    quickShareItem.setEnabled(canQuickShare);
+                    ObjectAnimator alpha = ObjectAnimator.ofFloat(quickShareItem, View.ALPHA, canQuickShare ? 1f : 0.5f);
+                    alpha.setAutoCancel(true);
+                    alpha.setDuration(100);
+                    alpha.start();
+                }
+                if (actionsButtonsLayout != null) {
+                    actionsButtonsLayout.setQuickShareButtonEnabled(canQuickShare, true);
                 }
                 if (saveItem != null) {
                     saveItem.setVisibility(((canSaveMusicCount > 0 && canSaveDocumentsCount == 0) || (canSaveMusicCount == 0 && canSaveDocumentsCount > 0)) && cantSaveMessagesCount == 0 ? View.VISIBLE : View.GONE);
@@ -21242,7 +21111,7 @@ public class ChatActivity extends BaseFragment implements
                 if (tagItem != null) {
                     tagItem.setVisibility(getUserConfig().isPremium() && (
                         (editItem != null && editItem.getVisibility() == View.VISIBLE ? 1 : 0) +
-                        (forwardItem != null && forwardItem.getVisibility() == View.VISIBLE ? 1 : 0) +
+                        (quickShareItem != null && quickShareItem.getVisibility() == View.VISIBLE ? 1 : 0) +
                         (saveItem != null && saveItem.getVisibility() == View.VISIBLE ? 1 : 0) +
                         (copyItem != null && copyItem.getVisibility() == View.VISIBLE ? 1 : 0) +
                         (deleteItem != null && deleteItem.getVisibility() == View.VISIBLE ? 1 : 0) +
@@ -33000,7 +32869,6 @@ public class ChatActivity extends BaseFragment implements
         canEditMessagesCount = 0;
         canSpoilerMessagesCount = 0;
         spoileredMessagesCount = 0;
-        cantForwardMessagesCount = 0;
         canSaveMusicCount = 0;
         canSaveDocumentsCount = 0;
         cantSaveMessagesCount = 0;
