@@ -206,6 +206,7 @@ import org.telegram.messenger.camera.Size;
 import org.telegram.messenger.chromecast.ChromecastController;
 import org.telegram.messenger.chromecast.ChromecastMedia;
 import org.telegram.messenger.chromecast.ChromecastMediaVariations;
+import org.telegram.utils.pip.PipAction;
 import org.telegram.utils.pip.PipContent;
 import org.telegram.utils.pip.PipCoordinator;
 import org.telegram.utils.pip.PipSession;
@@ -25181,6 +25182,43 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 return null;
             }
             return videoPlayer != null ? videoPlayer.player : null;
+        }
+
+        // A non-empty list replaces Android's media controls for non-square videos.
+        private boolean useSinglePlaybackAction() {
+            if (getMediaSessionPlayer() == null) {
+                return false;
+            }
+            final int width = getContentWidth();
+            final int height = getContentHeight();
+            return width > 0 && height > 0 && width != height;
+        }
+
+        @Override
+        public void getSystemActions(@NonNull List<PipAction> out, int maxActions) {
+            if (maxActions < 1 || !useSinglePlaybackAction()) {
+                return;
+            }
+            if (isPlaying() && videoPlayer.getPlaybackState() != ExoPlayer.STATE_ENDED) {
+                out.add(new PipAction(KeyEvent.KEYCODE_MEDIA_PAUSE, R.drawable.pip_pause_large, getString(R.string.AccActionPause), true));
+            } else {
+                out.add(new PipAction(KeyEvent.KEYCODE_MEDIA_PLAY, R.drawable.pip_play_large, getString(R.string.AccActionPlay), true));
+            }
+        }
+
+        @Override
+        public void onSystemAction(int actionId) {
+            if (pipSession == null || pipSession.getState() != PipSession.STATE_SYSTEM || !useSinglePlaybackAction()) {
+                return;
+            }
+            if (actionId == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+                pause();
+            } else if (actionId == KeyEvent.KEYCODE_MEDIA_PLAY) {
+                if (videoPlayer.getPlaybackState() == ExoPlayer.STATE_ENDED || isCompleted()) {
+                    seekTo(0);
+                }
+                play();
+            }
         }
 
         @Override
