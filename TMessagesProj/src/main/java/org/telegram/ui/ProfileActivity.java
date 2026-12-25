@@ -8051,21 +8051,20 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         }, 250);
                     }
                 };
-                showDialog(shareAlert);
+                if (showDialog(shareAlert) == null || !shareAlert.isShowing()) {
+                    shareAlert.dismissInternal();
+                    if (visibleDialog == shareAlert) visibleDialog = null;
+                    return true;
+                }
                 if (usernameObj != null && !usernameObj.editable) {
                     TL_fragment.TL_getCollectibleInfo req = new TL_fragment.TL_getCollectibleInfo();
                     TL_fragment.TL_inputCollectibleUsername input = new TL_fragment.TL_inputCollectibleUsername();
                     input.username = usernameObj.username;
                     req.collectible = input;
                     int reqId = getConnectionsManager().sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+                        if (shareAlert.isDismissed() || !shareAlert.isShowing()) return;
                         if (res instanceof TL_fragment.TL_collectibleInfo) {
                             TL_fragment.TL_collectibleInfo info = (TL_fragment.TL_collectibleInfo) res;
-                            TLObject obj;
-                            if (userId != 0) {
-                                obj = getMessagesController().getUser(userId);
-                            } else {
-                                obj = getMessagesController().getChat(chatId);
-                            }
                             final String usernameStr = "@" + usernameObj.username;
                             final String date = LocaleController.getInstance().getFormatterBoostExpired().format(new Date(info.purchase_date * 1000L));
                             final String cryptoAmount = BillingController.getInstance().formatCurrency(info.crypto_amount, info.crypto_currency);

@@ -13403,7 +13403,7 @@ public class ChatActivity extends BaseFragment implements
         if (quickShareCells == null && !isFinished && !isPaused && fragmentView != null && getParentActivity() != null) {
             quickShareCells = new ShareAlert.QuickShareCells(fragmentView, themeDelegate,
                     () -> openAnimationEnded && !isPaused && visibleDialog == null && quickShareAlert == null
-                            && (parentLayout == null || !parentLayout.isTransitionAnimationInProgress())
+                            && (parentLayout == null || !parentLayout.isTransitionAnimationInProgress() && !parentLayout.isSwipeInProgress())
                             && (actionBar == null || !actionBar.isActionModeAnimationRunning())
                             && (scrimViewAlphaAnimator == null || !scrimViewAlphaAnimator.isRunning())
                             && bottomViewsVisibilityController.getVisibility(
@@ -29295,6 +29295,9 @@ public class ChatActivity extends BaseFragment implements
     public void onBecomeFullyVisible() {
         isFullyVisible = true;
         super.onBecomeFullyVisible();
+        if (quickShareCells == null && pendingQuickShareOpen == null && quickShareAlert == null) {
+            prepareQuickShareCells();
+        }
         if (showCloseChatDialogLater) {
             showDialog(closeChatDialog);
         }
@@ -32252,7 +32255,11 @@ public class ChatActivity extends BaseFragment implements
         if (starReactionsOverlay != null) {
             starReactionsOverlay.bringToFront();
         }
-        prepareQuickShareCells();
+        // A back swipe resumes the underlying chat even if the gesture is cancelled.
+        // Wait for full visibility on navigation; an app resume has no new visibility callback.
+        if (isFullyVisible && (parentLayout == null || !parentLayout.isSwipeInProgress())) {
+            prepareQuickShareCells();
+        }
     }
 
     public float getPullingDownOffset() {
@@ -32926,6 +32933,13 @@ public class ChatActivity extends BaseFragment implements
             }
         }
         return false;
+    }
+
+    @Override
+    public void clearViews() {
+        cancelPendingQuickShare();
+        discardQuickShareCells();
+        super.clearViews();
     }
 
     @Override

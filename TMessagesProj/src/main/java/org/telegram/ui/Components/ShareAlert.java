@@ -253,7 +253,6 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
     private int lastHeaderCaptureOffsetX = Integer.MIN_VALUE, lastHeaderCaptureOffsetY = Integer.MIN_VALUE;
     private boolean sheetOffsetOnlyCapture;
     private int bottomCaptureGeneration;
-    private final ArrayList<BlurredBackgroundDrawable> shareGlassDrawables = new ArrayList<>();
     private ViewTreeObserver sheetGlassObserver;
     private final ViewTreeObserver.OnPreDrawListener sheetGlassPositionListener = () -> {
         this.headerCaptureFrame++;
@@ -287,6 +286,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
     protected Map<TLRPC.Dialog, TLRPC.TL_forumTopic> selectedDialogTopics = new HashMap<>();
     private SwitchView switchView;
     private int containerViewTop = -1;
+    private int initialDialogHeight;
     private boolean fullyShown = false;
     private boolean includeStory;
     public boolean includeStoryFromMessage;
@@ -1503,6 +1503,9 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
 
     public ShareAlert(final Context context, ChatActivity fragment, ArrayList<MessageObject> messages, final String text, final String text2, boolean channel, final String copyLink, final String copyLink2, boolean fullScreen, boolean forCall, boolean includeStory, Integer video_timestamp, Theme.ResourcesProvider theme, boolean groupAnyItems) {
         super(context, true, theme);
+        // Both the scrim and the glass source offset change every frame. As in attached
+        // Quick Share, draw directly into the window instead of rebuilding a full-window layer.
+        useHardwareLayer = false;
         AndroidUtilities.enableEdgeToEdge(getWindow());
 
         iBlur3SourceColor = glassEngine.createThemedColorSource(() -> getThemedColor(Theme.key_windowBackgroundWhite));
@@ -1811,12 +1814,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
 
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                int totalHeight;
-                if (getLayoutParams().height > 0) {
-                    totalHeight = getLayoutParams().height;
-                } else {
-                    totalHeight = MeasureSpec.getSize(heightMeasureSpec);
-                }
+                final int totalHeight = resolveSheetHeight(MeasureSpec.getSize(heightMeasureSpec));
 
                 layoutManager.setNeedFixGap(getLayoutParams().height <= 0);
                 if (folderLayoutManager != null) folderLayoutManager.setNeedFixGap(getLayoutParams().height <= 0);
@@ -3152,6 +3150,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         DialogsSearchAdapter.loadRecentSearch(currentAccount, 0, new DialogsSearchAdapter.OnRecentSearchLoaded() {
             @Override
             public void setRecentSearch(ArrayList<DialogsSearchAdapter.RecentSearchObject> arrayList, LongSparseArray<DialogsSearchAdapter.RecentSearchObject> hashMap) {
+                if (shareClosed) return;
                 if (arrayList != null) {
                     for (int i = 0; i < arrayList.size(); ++i) {
                         DialogsSearchAdapter.RecentSearchObject recentSearchObject = arrayList.get(i);
@@ -3199,8 +3198,9 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
     public void setQuickShareCells(QuickShareCells cells) {
         if (cells != null) {
             cells.stop();
-            if (cells.account != currentAccount) cells = null;
-            else if (includeStory) {
+            if (cells.account != currentAccount || cells.resourcesProvider != resourcesProvider || !cells.isCurrent()) {
+                cells = null;
+            } else if (includeStory) {
                 // Create the story tile on opening to preserve its delayed animation,
                 // then reuse the prepared forwarding dialogs in their original order.
                 cells.cells.add(0, null);
@@ -3218,14 +3218,22 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         private final ArrayList<ShareDialogCell> cells = new ArrayList<>();
         private long nextPreparationTimeNs;
         private final int account = UserConfig.selectedAccount;
+        private final int themeGeneration = Theme.getThemeGenerationId();
+        private final android.content.res.Configuration configuration;
         private boolean stopped;
 
         public QuickShareCells(View owner, Theme.ResourcesProvider resourcesProvider, BooleanSupplier canPrepare) {
             this.owner = owner;
             this.resourcesProvider = resourcesProvider;
             this.canPrepare = canPrepare;
+            configuration = new android.content.res.Configuration(owner.getResources().getConfiguration());
             // The idle predicate waits for active transitions before optional work starts.
             owner.post(this);
+        }
+
+        private boolean isCurrent() {
+            return account == UserConfig.selectedAccount && themeGeneration == Theme.getThemeGenerationId()
+                    && configuration.equals(owner.getResources().getConfiguration());
         }
 
         @Override
@@ -3648,9 +3656,23 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         mainGridView.invalidate();
     }
 
+    private int resolveSheetHeight(int availableHeight) {
+        final int height = containerView.getLayoutParams().height;
+        return height > 0 ? height : availableHeight;
+    }
+
+    @Override
+    protected int measureContainerHeightForOpen(int availableHeight) {
+        // The grid only changes its top padding, never the sheet height. Let the window
+        // measure it once with the real width and insets, keeping the dialog's start delay.
+        initialDialogHeight = resolveSheetHeight(availableHeight);
+        return initialDialogHeight;
+    }
+
     @Override
     public int getContainerViewHeight() {
-        return containerView.getMeasuredHeight() - containerViewTop;
+        final int height = containerView.getMeasuredHeight();
+        return (height > 0 ? height : initialDialogHeight) - containerViewTop;
     }
 
     private boolean checkSlowMode() {
@@ -4259,24 +4281,15 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             }
             sheetGlassObserver = null;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (sheetBackdropCapture != null) {
-                sheetBackdropCapture.destroy();
-            }
-            if (scrollableViewNoiseSuppressor != null) {
-                scrollableViewNoiseSuppressor.destroy();
-            }
+        // The engine owns the registered controls, noise suppressor and post-draw listener.
+        // The sheet backdrop is positioned independently and is not registered with it.
+        glassEngine.destroy();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && sheetBackdropCapture != null) {
+            sheetBackdropCapture.destroy();
         }
         if (sheetGlassBackground != null) {
             sheetGlassBackground.destroy();
         }
-        if (emojiViewChildBg != null) {
-            emojiViewChildBg.destroy();
-        }
-        for (int a = 0, N = shareGlassDrawables.size(); a < N; a++) {
-            shareGlassDrawables.get(a).destroy();
-        }
-        shareGlassDrawables.clear();
         if (sheetBackdropBitmap != null) {
             sheetBackdropBitmap.setBitmap(null);
         }
@@ -5820,10 +5833,8 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
     }
 
     private BlurredBackgroundDrawable createShareGlass(View view) {
-        BlurredBackgroundDrawable drawable = iBlur3FactoryLiquidGlass.create(view, BlurredBackgroundProviderImpl.inputFieldShareAlert(resourcesProvider))
+        return iBlur3FactoryLiquidGlass.create(view, BlurredBackgroundProviderImpl.inputFieldShareAlert(resourcesProvider))
                 .setRadius(dp(SHARE_GLASS_RADIUS_DP));
-        shareGlassDrawables.add(drawable);
-        return drawable;
     }
 
     private float getHeaderFadeBottom() {

@@ -1811,6 +1811,15 @@ public class BottomSheet extends Dialog implements BaseFragment.AttachedSheet {
         }
     }
 
+    /** Initial offscreen position for dialog sheets, before window insets and the real layout. */
+    protected int measureContainerHeightForOpen(int availableHeight) {
+        containerView.measure(
+            View.MeasureSpec.makeMeasureSpec(AndroidUtilities.displaySize.x + backgroundPaddingLeft * 2, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(availableHeight, View.MeasureSpec.AT_MOST)
+        );
+        return containerView.getMeasuredHeight();
+    }
+
     @Override
     public void show() {
         if (!AndroidUtilities.isSafeToShow(getContext())) return;
@@ -1825,12 +1834,8 @@ public class BottomSheet extends Dialog implements BaseFragment.AttachedSheet {
         }
         dismissed = false;
         cancelSheetAnimation();
-        if (!openAnimationAfterLayout) {
-            containerView.measure(
-                View.MeasureSpec.makeMeasureSpec(AndroidUtilities.displaySize.x + backgroundPaddingLeft * 2, View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(AndroidUtilities.displaySize.y, View.MeasureSpec.AT_MOST)
-            );
-        }
+        final int initialHeight = openAnimationAfterLayout ? containerView.getMeasuredHeight()
+                : measureContainerHeightForOpen(AndroidUtilities.displaySize.y);
         if (showWithoutAnimation) {
             containerView.setVisibility(View.VISIBLE);
             backDrawable.setAlpha(dimBehind ? dimBehindAlpha : 0);
@@ -1840,7 +1845,7 @@ public class BottomSheet extends Dialog implements BaseFragment.AttachedSheet {
         }
         backDrawable.setAlpha(dimBehind ? initialDimAlpha : 0);
         layoutCount = openAnimationAfterLayout ? 1 : 2;
-        containerView.setTranslationY(AndroidUtilities.statusBarHeight * (1f - hideSystemVerticalInsetsProgress) + containerView.getMeasuredHeight() + (scrollNavBar ? Math.max(0, Math.min(AndroidUtilities.navigationBarHeight, getBottomInset())) : 0));
+        containerView.setTranslationY(AndroidUtilities.statusBarHeight * (1f - hideSystemVerticalInsetsProgress) + initialHeight + (scrollNavBar ? Math.max(0, Math.min(AndroidUtilities.navigationBarHeight, getBottomInset())) : 0));
         onContainerViewTranslation();
         long delay = openNoDelay ? 0 : 150;
         if (waitingKeyboard) {
