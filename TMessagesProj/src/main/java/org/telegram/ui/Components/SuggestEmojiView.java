@@ -59,6 +59,7 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
     private final Theme.ResourcesProvider resourcesProvider;
     private AnchorViewDelegate enterView;
 
+    private final FrameLayout fadeContainer;
     @Nullable
     private FrameLayout containerView;
     @Nullable
@@ -233,7 +234,16 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
         this.enterView = enterView;
         this.resourcesProvider = resourcesProvider;
 
+        // The overlay covers the whole input area for positioning and touch dispatch. Fade only
+        // the suggestion strip, with zero height until the lazy content is visible.
+        fadeContainer = new FrameLayout(context);
+        addView(fadeContainer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
+
         postDelayed(() -> MediaDataController.getInstance(currentAccount).checkStickers(MediaDataController.TYPE_EMOJIPACKS), 260);
+    }
+
+    public View getFadeView() {
+        return fadeContainer;
     }
 
     public void forbidCopy() {
@@ -332,7 +342,7 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
         listView.setOnTouchListener((v, event) -> ContentPreviewViewer.getInstance().onTouch(event, listView, 0, onItemClickListener, getPreviewDelegate(), resourcesProvider));
 
         containerView.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 44 + 8));
-        addView(containerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 8 + 44 + 8 + 6.66f, Gravity.BOTTOM));
+        fadeContainer.addView(containerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 8 + 44 + 8 + 6.66f, Gravity.BOTTOM));
         if (enterView != null) {
             enterView.addTextChangedListener(new TextWatcher() {
                 @Override
@@ -816,9 +826,9 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
 
         if (enterView != null && enterView.getEditField() != null) {
             if (direction == DIRECTION_TO_BOTTOM) {
-                containerView.setTranslationY(-enterView.getEditField().getHeight() - enterView.getEditField().getScrollY() + lastSpanY + AndroidUtilities.dp(5) - enterView.getEditFieldBottomOffset());
+                fadeContainer.setTranslationY(-enterView.getEditField().getHeight() - enterView.getEditField().getScrollY() + lastSpanY + AndroidUtilities.dp(5) - enterView.getEditFieldBottomOffset());
             } else if (direction == DIRECTION_TO_TOP) {
-                containerView.setTranslationY(-getMeasuredHeight() - enterView.getEditField().getScrollY() + lastSpanY + AndroidUtilities.dp(20) + containerView.getHeight() - enterView.getEditFieldBottomOffset());
+                fadeContainer.setTranslationY(-getMeasuredHeight() - enterView.getEditField().getScrollY() + lastSpanY + AndroidUtilities.dp(20) + containerView.getHeight() - enterView.getEditFieldBottomOffset());
             }
         }
         int listViewPaddingLeft = (int) Math.max(this.arrowX - Math.max(width / 4f, Math.min(width / 2f, AndroidUtilities.dp(66))) - listView.getLeft(), 0);
@@ -948,7 +958,7 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
             Math.min(center + width / 2f + listView.getPaddingLeft() + listView.getTranslationX(), getWidth() - containerView.getPaddingRight()),
             listView.getBottom()
         );
-        AndroidUtilities.rectTmp.offset(containerView.getX(), containerView.getY());
+        AndroidUtilities.rectTmp.offset(fadeContainer.getX() + containerView.getX(), fadeContainer.getY() + containerView.getY());
 
         if (show && AndroidUtilities.rectTmp.contains(ev.getX(), ev.getY())) {
             return super.dispatchTouchEvent(ev);

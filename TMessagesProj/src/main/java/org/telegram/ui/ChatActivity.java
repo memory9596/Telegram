@@ -34841,7 +34841,7 @@ public class ChatActivity extends BaseFragment implements
                 views.add(mentionContainer);
             }
             if (suggestEmojiPanel != null && suggestEmojiPanel.getVisibility() == View.VISIBLE) {
-                views.add(suggestEmojiPanel);
+                views.add(suggestEmojiPanel.getFadeView());
             }
             actionBar.showActionMode(true, null, null, views.toArray(new View[0]), new boolean[]{false, true, true}, null, 0);
             if (getParentActivity() instanceof LaunchActivity) {
