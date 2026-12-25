@@ -53,7 +53,6 @@ final class SystemHost {
 
     private @Nullable MediaSession mediaSession;
 
-    private final Rect tmpRect = new Rect();
     private final RectF tmpRectF = new RectF();
     private final int[] tmpLocation = new int[2];
 
@@ -91,6 +90,10 @@ final class SystemHost {
         candidate = null;
         active = null;
         activeTarget = null;
+        activeSystemView = null;
+        entering = false;
+        isInPip = false;
+        lastHint.setEmpty();
         isOwner = false;
     }
 
@@ -99,6 +102,15 @@ final class SystemHost {
     }
 
     /* Params */
+
+    void updatePrimaryRect(@NonNull PipSession session) {
+        // Pan and zoom cannot change which session owns PiP. Avoid checking AppOps
+        // and rebuilding other sessions' controls on every frame of a gesture.
+        if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && candidate == session
+                && !AndroidUtilities.isInPictureInPictureMode(activity)) {
+            applyParams(session);
+        }
+    }
 
     void update() {
         if (activity == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
@@ -111,6 +123,10 @@ final class SystemHost {
                 applyParams(active);
             }
             updateMediaSession(active);
+            return;
+        }
+        // A resize may reach the viewer before the auto-enter callbacks reach us.
+        if (candidate != null && AndroidUtilities.isInPictureInPictureMode(activity)) {
             return;
         }
         candidate = findCandidate();
@@ -196,7 +212,6 @@ final class SystemHost {
 
     /** Source rect hint taken while the content was shown in its primary UI or floating window. */
     private final Rect lastHint = new Rect();
-    private boolean lastHintValid;
 
     /** Key of the params built last by {@link #buildParams}. */
     private @Nullable String paramsKey;
@@ -224,9 +239,12 @@ final class SystemHost {
         // the primary UI is gone in PiP: keep the hint taken before, the system may read the
         // params again while the enter transition starts (an empty hint cancels its animation)
         if (session.state != PipSession.STATE_SYSTEM) {
-            lastHintValid = getSourceRect(session, lastHint);
+            if (!getSourceRect(session, lastHint)) {
+                lastHint.setEmpty();
+            }
+            layout.setSourceRect(lastHint);
         }
-        if (lastHintValid) {
+        if (!lastHint.isEmpty()) {
             builder.setSourceRectHint(lastHint);
             keyBuilder.append('|').append(lastHint.toShortString());
         }
@@ -442,10 +460,8 @@ final class SystemHost {
             return;
         }
         PipCoordinator.log("system: start enter, from state " + session.state);
-        final Rect hint = new Rect();
-        if (!getSourceRect(session, hint)) {
-            hint.setEmpty();
-        }
+        // Auto-enter uses the last submitted hint. Manual entry just built its params.
+        // Do not sample a second, possibly already resized, viewer window here.
         active = session;
         candidate = null;
         entering = true;
@@ -457,7 +473,7 @@ final class SystemHost {
         // window before that. With a hint the content is hidden now, not when PiP mode is
         // reported: the primary UI (e.g. the viewer's own window) goes away below, and the
         // activity content would show through for a frame.
-        final boolean showOnComplete = systemView != null && hint.isEmpty();
+        final boolean showOnComplete = systemView != null && lastHint.isEmpty();
         if (contentVisibility != null && !showOnComplete) {
             contentVisibility.setHidden(true);
         }
@@ -467,14 +483,14 @@ final class SystemHost {
             if (showOnComplete) {
                 systemView.setVisibility(View.INVISIBLE);
             }
-            layout.setTarget(systemView, hint);
+            layout.setTarget(systemView);
             session.content.onSystemEnter(systemView);
         } else if (session.state == PipSession.STATE_FLOATING && session.floating != null) {
             target = session.floating.detachForSystem();
-            layout.setTarget(target, hint);
+            layout.setTarget(target);
         } else {
             target = new PipTextureView(activity);
-            layout.setTarget(target, hint);
+            layout.setTarget(target);
             session.content.releasePrimary(target);
         }
         layout.bringToFront();
@@ -531,7 +547,7 @@ final class SystemHost {
             contentVisibility.setHidden(false);
         }
         if (layout != null) {
-            layout.setTarget(null, null);
+            layout.setTarget(null);
         }
         if (session != null && systemView != null) {
             session.state = session.stateBeforeSystem;
@@ -587,8 +603,9 @@ final class SystemHost {
         activeTarget = null;
         activeSystemView = null;
         if (layout != null) {
-            layout.setTarget(null, null);
+            layout.setTarget(null);
         }
+        entering = false;
         if (target != null) {
             target.releaseSurfaceTexture();
         }

@@ -2,6 +2,7 @@ package org.telegram.utils.pip;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.view.TextureView;
 
@@ -46,6 +47,11 @@ public class PipTextureView extends TextureView implements TextureView.SurfaceTe
 
     public boolean hasSurfaceTexture() {
         return surfaceTexture != null;
+    }
+
+    /** The primary window can display its last buffer here until this target has a frame. */
+    public boolean getSystemVideoBounds(@NonNull Rect outScreenRect) {
+        return getParent() instanceof SystemPipLayout && ((SystemPipLayout) getParent()).getVideoBoundsOnScreen(outScreenRect);
     }
 
     /** Called on the next frame produced after this call (layer re-creation does not count). */

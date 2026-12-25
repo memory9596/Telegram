@@ -98,6 +98,10 @@ public final class PipCoordinator {
         return systemHost.enterNow(session);
     }
 
+    void invalidatePrimaryRect(PipSession session) {
+        systemHost.updatePrimaryRect(session);
+    }
+
     void invalidateSystem() {
         systemHost.update();
     }
