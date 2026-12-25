@@ -122,6 +122,7 @@ import android.widget.Scroller;
 import android.widget.Space;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
 import androidx.annotation.Keep;
@@ -18691,24 +18692,6 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             containerView.setFocusable(false);
             wm.addView(windowView, windowLayoutParams);
             onShowView();
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                final OnBackInvokedDispatcher dispatcher = windowView.findOnBackInvokedDispatcher();
-                if (dispatcher != null) {
-                    dispatcher.registerOnBackInvokedCallback(
-                        OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                        () -> {
-                            if (parentActivity instanceof LaunchActivity) {
-                                ((LaunchActivity) parentActivity).onBackPressed();
-                            } else {
-                                if (isVisible()) {
-                                    closePhoto(true, false);
-                                }
-                            }
-                        }
-                    );
-                }
-            }
         } catch (Exception e) {
             FileLog.e(e);
             return false;
@@ -25283,7 +25266,21 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         compressPhotoHint.show();
     }
 
+    @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
+    private static final class WindowBackCallbacks {
+        static @Nullable Runnable register(@NonNull View view, @NonNull Runnable onBack) {
+            final OnBackInvokedDispatcher dispatcher = view.findOnBackInvokedDispatcher();
+            if (dispatcher == null) {
+                return null;
+            }
+            final OnBackInvokedCallback callback = onBack::run;
+            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            return () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+        }
+    }
+
     private class PhotoViewerWindowView extends FrameLayout {
+        private Runnable unregisterBackCallback;
 
         public PhotoViewerWindowView(@NonNull Context context) {
             super(context);
@@ -25413,10 +25410,25 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             leftImage.onAttachedToWindow();
             rightImage.onAttachedToWindow();
             attachedToWindow = true;
+
+            // Both PiP modes reattach this view to a new window with its own back dispatcher.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && unregisterBackCallback == null) {
+                unregisterBackCallback = WindowBackCallbacks.register(this, () -> {
+                    if (parentActivity instanceof LaunchActivity) {
+                        ((LaunchActivity) parentActivity).onBackPressed();
+                    } else if (PhotoViewer.this.isVisible()) {
+                        closePhoto(true, false);
+                    }
+                });
+            }
         }
 
         @Override
         protected void onDetachedFromWindow() {
+            if (unregisterBackCallback != null) {
+                unregisterBackCallback.run();
+                unregisterBackCallback = null;
+            }
             super.onDetachedFromWindow();
             centerImage.onDetachedFromWindow();
             leftImage.onDetachedFromWindow();
