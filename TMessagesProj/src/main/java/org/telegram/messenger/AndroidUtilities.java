@@ -102,7 +102,6 @@ import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewPropertyAnimator;
-import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -134,6 +133,7 @@ import androidx.core.content.FileProvider;
 import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
 import androidx.core.math.MathUtils;
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.widget.NestedScrollView;
@@ -6672,22 +6672,14 @@ public class AndroidUtilities {
         }
     }
 
+    /**
+     * Runs the action once during the view tree's next pre-draw dispatch.
+     * Detaching the view before execution cancels the pending action.
+     * Reattaching the view does not reschedule it.
+     * Do not use this for mandatory cleanup or completion callbacks.
+     */
     public static void doOnPreDraw(@NonNull View view, @NonNull Runnable action) {
-        final ViewTreeObserver observer = view.getViewTreeObserver();
-
-        ViewTreeObserver.OnPreDrawListener[] listenerHolder = new ViewTreeObserver.OnPreDrawListener[1];
-        boolean[] completed = new boolean[1];
-        listenerHolder[0] = () -> {
-            if (observer.isAlive()) {
-                observer.removeOnPreDrawListener(listenerHolder[0]);
-            }
-            if (!completed[0]) {
-                completed[0] = true;
-                action.run();
-            }
-            return true;
-        };
-        observer.addOnPreDrawListener(listenerHolder[0]);
+        OneShotPreDrawListener.add(view, action);
     }
 
     public static boolean isInAirplaneMode(Context context) {

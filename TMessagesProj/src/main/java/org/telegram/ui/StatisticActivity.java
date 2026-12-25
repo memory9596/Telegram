@@ -106,6 +106,7 @@ import me.vkryl.android.animator.BoolAnimator;
 import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 import org.telegram.ui.Components.blur3.utils.Blur3Utils;
+import org.telegram.ui.Components.chat.ViewPositionWatcher;
 import org.telegram.ui.Components.glass.GlassTabView;
 import org.telegram.ui.Stories.StoriesController;
 import org.telegram.ui.Stories.StoriesListPlaceProvider;
@@ -963,10 +964,7 @@ public class StatisticActivity extends BaseFragment implements NotificationCente
             tabsPinnedAnimator.setValue(monetizationLayout.areTabsPinned(), false);
         }
         // Only View properties change here: no layout requests or allocations during swipes.
-        contentLayout.getViewTreeObserver().addOnPreDrawListener(() -> {
-            updateHeaderOverlayPosition();
-            return true;
-        });
+        ViewPositionWatcher.doOnPreDrawWhileAttached(contentLayout, this::updateHeaderOverlayPosition);
         final SiblingRecyclerPagerLayout.ScrollCapture listCapture = (canvas, bounds, view) -> {
             RecyclerListView list = (RecyclerListView) view;
             Blur3Utils.captureRelativeParent(list, canvas, bounds, list, contentLayout);

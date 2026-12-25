@@ -280,11 +280,16 @@ public final class ViewPositionWatcher implements
         return true;
     }
 
-
-
-
-
-
+    /** Runs before each draw while attached, following the view across window changes. */
+    public static void doOnPreDrawWhileAttached(@NonNull View view, @NonNull Runnable action) {
+        new ViewOnPreDraw(view, () -> {
+            // Another listener may have detached the view during this pre-draw dispatch.
+            if (view.isAttachedToWindow()) {
+                action.run();
+            }
+            return true;
+        });
+    }
 
     private static class ViewOnPreDraw {
 

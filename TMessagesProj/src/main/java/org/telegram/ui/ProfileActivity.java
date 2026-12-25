@@ -87,7 +87,6 @@ import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewTreeObserver;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
@@ -8700,12 +8699,11 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         headerFadeView = new View(getContext());
         headerFadeView.setAlpha(0);
         // follows the media every frame: it stays at the top of the screen
-        contentView.getViewTreeObserver().addOnPreDrawListener(() -> {
+        ViewPositionWatcher.doOnPreDrawWhileAttached(contentView, () -> {
             updateHeaderBlurHeight();
             updateHeaderBlurViews();
             // the colours come in with the open animation
             updateHeaderButtonsColors();
-            return true;
         });
         sharedMediaLayout.addPagesOverlay(headerFadeView, 0);
         headerFadeColor.setColor(getThemedColor(Theme.key_windowBackgroundGray));
@@ -9895,18 +9893,14 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void fixLayout() {
-        if (fragmentView == null) {
+        final View view = fragmentView;
+        if (view == null) {
             return;
         }
-        fragmentView.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-            @Override
-            public boolean onPreDraw() {
-                if (fragmentView != null) {
-                    checkListViewScroll();
-                    needLayout(true);
-                    fragmentView.getViewTreeObserver().removeOnPreDrawListener(this);
-                }
-                return true;
+        AndroidUtilities.doOnPreDraw(view, () -> {
+            if (view == fragmentView) {
+                checkListViewScroll();
+                needLayout(true);
             }
         });
     }
