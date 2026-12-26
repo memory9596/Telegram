@@ -2730,11 +2730,15 @@ public class RecyclerListView extends RecyclerView implements IBlur3Capture {
         if (sectionsItemDecoration != null) {
             canvas.save();
             clipChild(canvas, selectorView);
-            selectorDrawable.draw(canvas);
+            drawSelectorDrawable(canvas);
             canvas.restore();
         } else {
-            selectorDrawable.draw(canvas);
+            drawSelectorDrawable(canvas);
         }
+    }
+
+    protected void drawSelectorDrawable(Canvas canvas) {
+        selectorDrawable.draw(canvas);
     }
 
     private boolean ignoreClipChild;
