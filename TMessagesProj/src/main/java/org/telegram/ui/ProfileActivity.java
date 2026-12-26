@@ -4553,6 +4553,74 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         contentView.setClipChildren(false);
 
         listView = new ClippedListView(context, resourcesProvider) {
+            private UsernameSelectorHost usernameSelectorHost;
+
+            // A standalone RenderNode lacks the attached View needed for native ripple
+            // animations. Use the overlay for attachment, not for drawing order.
+            private class UsernameSelectorHost extends FrameLayout {
+                private final View ripple;
+                private Drawable drawable;
+
+                UsernameSelectorHost(Context context) {
+                    super(context);
+                    ripple = new View(context) {
+                        @Override
+                        protected void onDraw(Canvas canvas) {
+                            // Keep the shared selector's bounds and hotspot in list coordinates.
+                            canvas.translate(-getLeft(), -getTop());
+                            drawable.draw(canvas);
+                        }
+                    };
+                    addView(ripple);
+                }
+
+                @Override
+                protected void dispatchDraw(Canvas canvas) {
+                    // Only draw at the list's normal selector pass, inside its section clip.
+                }
+
+                void drawRipple(Canvas canvas, Drawable selector) {
+                    Rect bounds = selector.getBounds();
+                    if (drawable != selector || ripple.getLeft() != bounds.left || ripple.getTop() != bounds.top) {
+                        drawable = selector;
+                        ripple.invalidate();
+                    }
+                    ripple.layout(bounds.left, bounds.top, bounds.right, bounds.bottom);
+                    drawChild(canvas, ripple, getDrawingTime());
+                }
+            }
+
+            @Override
+            protected void drawSelectorDrawable(Canvas canvas) {
+                if (Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated() && isAttachedToWindow()
+                        && chatId != 0 && usernameRow >= 0 && selectorPosition == usernameRow
+                        && selectorView instanceof TextDetailCell && getChildAdapterPosition(selectorView) == usernameRow) {
+                    if (usernameSelectorHost == null) {
+                        usernameSelectorHost = new UsernameSelectorHost(getContext());
+                        getOverlay().add(usernameSelectorHost);
+                    }
+                    usernameSelectorHost.drawRipple(canvas, selectorDrawable);
+                } else {
+                    super.drawSelectorDrawable(canvas);
+                }
+            }
+
+            @Override
+            public void invalidateDrawable(@NonNull Drawable who) {
+                if (usernameSelectorHost != null && who == selectorDrawable) {
+                    usernameSelectorHost.ripple.invalidate();
+                }
+                super.invalidateDrawable(who);
+            }
+
+            @Override
+            protected void onDetachedFromWindow() {
+                if (usernameSelectorHost != null) {
+                    getOverlay().remove(usernameSelectorHost);
+                    usernameSelectorHost = null;
+                }
+                super.onDetachedFromWindow();
+            }
 
             private VelocityTracker velocityTracker;
 
