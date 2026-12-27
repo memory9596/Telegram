@@ -35,6 +35,7 @@ public class BitmapsCache {
     public final static int FRAME_RESULT_NO_FRAME = -1;
     public static final int COMPRESS_QUALITY_DEFAULT = 60;
     private final Cacheable source;
+    private final boolean storesFrameTimestamps;
     private static boolean mkdir;
     String fileName;
     int w;
@@ -82,7 +83,12 @@ public class BitmapsCache {
     }
 
     public BitmapsCache(File sourceFile, Cacheable source, CacheOptions options, int w, int h, boolean noLimit, int fitz) {
+        this(sourceFile, source, options, w, h, noLimit, fitz, false);
+    }
+
+    public BitmapsCache(File sourceFile, Cacheable source, CacheOptions options, int w, int h, boolean noLimit, int fitz, boolean storesFrameTimestamps) {
         this.source = source;
+        this.storesFrameTimestamps = storesFrameTimestamps;
         this.w = w;
         this.h = h;
         compressQuality = options.compressQuality;
@@ -96,7 +102,7 @@ public class BitmapsCache {
             fileTmo.mkdir();
             mkdir = true;
         }
-        file = new File(fileTmo, fileName + "_" + w + "_" + h + (noLimit ? "_nolimit" : " ") + (fitz != 0 ? "_fitz" + fitz : "") + ".pcache2");
+        file = new File(fileTmo, fileName + "_" + w + "_" + h + (noLimit ? "_nolimit" : " ") + (fitz != 0 ? "_fitz" + fitz : "") + (storesFrameTimestamps ? ".pcache2_webm_pts" : ".pcache2"));
         useSharedBuffers = w < AndroidUtilities.dp(60) && h < AndroidUtilities.dp(60);
 
         // check cache created in file load queue only for high devices
@@ -281,6 +287,7 @@ public class BitmapsCache {
                     final CountDownLatch latch = countDownLatch[index] = new CountDownLatch(1);
 
                     final int finalFramePosition = framePosition;
+                    final int timestampMs = storesFrameTimestamps ? source.getCacheFrameTimestampMs() : 0;
                     final RandomAccessFile finalRandomAccessFile = randomAccessFile;
                     bitmapCompressExecutor.execute(() -> {
                         try {
@@ -307,6 +314,7 @@ public class BitmapsCache {
 
                                 finalRandomAccessFile.write(frameStream.buf, 0, size);
                                 frameOffset.frameSize = size;
+                                frameOffset.timestampMs = timestampMs;
                             }
                         } catch (Throwable e) {
                             FileLog.e(e);
@@ -334,6 +342,10 @@ public class BitmapsCache {
                     return;
                 }
 
+                if (frameOffsets.isEmpty()) {
+                    // Do not publish an empty cache after decoder startup or first-frame failure.
+                    return;
+                }
                 int arrayOffset = (int) randomAccessFile.length();
 
                 Collections.sort(frameOffsets, Comparator.comparingInt(o -> o.index));
@@ -343,8 +355,11 @@ public class BitmapsCache {
                 for (int i = 0; i < frameOffsets.size(); i++) {
                     byteArrayOutputStream[0].writeInt(frameOffsets.get(i).frameOffset);
                     byteArrayOutputStream[0].writeInt(frameOffsets.get(i).frameSize);
+                    if (storesFrameTimestamps) {
+                        byteArrayOutputStream[0].writeInt(frameOffsets.get(i).timestampMs);
+                    }
                 }
-                randomAccessFile.write(byteArrayOutputStream[0].buf, 0, 4 + 4 * 2 * count);
+                randomAccessFile.write(byteArrayOutputStream[0].buf, 0, 4 + indexEntrySize() * count);
                 byteArrayOutputStream[0].reset();
                 randomAccessFile.seek(0);
                 randomAccessFile.writeBoolean(true);
@@ -402,17 +417,29 @@ public class BitmapsCache {
         }
     }
 
+    private int indexEntrySize() {
+        return storesFrameTimestamps ? 12 : 8;
+    }
+
     private void fillFrames(RandomAccessFile randomAccessFile, int count) throws Throwable {
         if (count == 0) {
             return;
         }
-        byte[] bytes = new byte[4 * 2 * count];
-        randomAccessFile.read(bytes);
+        int entrySize = indexEntrySize();
+        if (count < 0 || count > (randomAccessFile.length() - randomAccessFile.getFilePointer()) / entrySize
+                || count > Integer.MAX_VALUE / entrySize) {
+            throw new IOException("Invalid bitmap cache frame count");
+        }
+        byte[] bytes = new byte[entrySize * count];
+        randomAccessFile.readFully(bytes);
         ByteBuffer byteBuffer = ByteBuffer.wrap(bytes);
         for (int i = 0; i < count; i++) {
             FrameOffset frameOffset = new FrameOffset(i);
             frameOffset.frameOffset = byteBuffer.getInt();
             frameOffset.frameSize = byteBuffer.getInt();
+            if (storesFrameTimestamps) {
+                frameOffset.timestampMs = byteBuffer.getInt();
+            }
             frameOffsets.add(frameOffset);
         }
     }
@@ -425,6 +452,9 @@ public class BitmapsCache {
         int res = getFrame(frameIndex, bitmap);
         metadata.frame = frameIndex;
         if (cacheCreated && !frameOffsets.isEmpty()) {
+            if (storesFrameTimestamps && res == FRAME_RESULT_OK) {
+                metadata.timestampMs = frameOffsets.get(Math.min(frameIndex, frameOffsets.size() - 1)).timestampMs;
+            }
             frameIndex++;
             if (frameIndex >= frameOffsets.size()) {
                 frameIndex = 0;
@@ -621,6 +651,7 @@ public class BitmapsCache {
         final int index;
         int frameSize;
         int frameOffset;
+        int timestampMs;
 
         private FrameOffset(int index) {
             this.index = index;
@@ -632,11 +663,16 @@ public class BitmapsCache {
 
         int getNextFrame(Bitmap bitmap);
 
+        default int getCacheFrameTimestampMs() {
+            return 0;
+        }
+
         void releaseForGenerateCache();
     }
 
     public static class Metadata {
         public int frame;
+        public int timestampMs;
     }
 
     public static class CacheOptions {

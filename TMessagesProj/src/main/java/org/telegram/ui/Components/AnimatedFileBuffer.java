@@ -11,6 +11,7 @@ public class AnimatedFileBuffer {
     public final int height;
     public int time;
     public boolean opaque;
+    public boolean centeredWebmCache;
 
     private AnimatedFileBuffer(Bitmap bitmap) {
         this.bitmap = bitmap;
