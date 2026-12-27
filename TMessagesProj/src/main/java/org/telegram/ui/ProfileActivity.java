@@ -10365,7 +10365,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         if (listAdapter == null) {
             return;
         }
-        updateListAnimated(false);
+        // Media counts only change the shared-media row and its header text. DiffUtil still
+        // handles a row being added or removed, so rebinding every visible profile row is unnecessary.
+        updateListAnimated(false, false, false);
     }
 
     public boolean isFragmentOpened;
@@ -16128,6 +16130,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void updateListAnimated(boolean updateOnlineCount, boolean triedInLayout) {
+        updateListAnimated(updateOnlineCount, triedInLayout, true);
+    }
+
+    private void updateListAnimated(boolean updateOnlineCount, boolean triedInLayout, boolean refreshVisibleRows) {
         if (listAdapter == null) {
             if (updateOnlineCount) {
                 updateOnlineCount(false);
@@ -16138,7 +16144,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
 
         if (!triedInLayout && listView.isInLayout()) {
             if (!listView.isAttachedToWindow()) return;
-            listView.post(() -> updateListAnimated(updateOnlineCount, true));
+            listView.post(() -> updateListAnimated(updateOnlineCount, true, refreshVisibleRows));
             return;
         }
 
@@ -16157,16 +16163,20 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         saveScrollPosition();
         updateRowsIds();
         diffCallback.fillPositions(diffCallback.newPositionToItem);
+        boolean needRefreshVisibleRows = refreshVisibleRows;
         try {
             DiffUtil.calculateDiff(diffCallback).dispatchUpdatesTo(listAdapter);
         } catch (Exception e) {
             FileLog.e(e);
             listAdapter.notifyDataSetChanged();
+            needRefreshVisibleRows = true;
         }
         if (savedScrollPosition >= 0) {
             layoutManager.scrollToPositionWithOffset(savedScrollPosition, savedScrollOffset - listView.getPaddingTop());
         }
-        AndroidUtilities.updateVisibleRows(listView);
+        if (needRefreshVisibleRows) {
+            AndroidUtilities.updateVisibleRows(listView);
+        }
     }
 
     int savedScrollPosition = -1;
