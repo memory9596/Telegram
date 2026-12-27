@@ -1382,7 +1382,7 @@ public class MessagesController extends BaseController implements NotificationCe
             if (topicsController.getTopics(chat.id) == null) {
                 return d.unread_count > 0 || d.unread_mentions_count > 0 && !chat.monoforum;
             }
-            final int[] counts = topicsController.getForumUnreadCount(chat.id);
+            final int[] counts = topicsController.getForumUnreadCount(chat.id, false);
             return counts[0] > 0 || counts[1] > 0 && !chat.monoforum;
         }
         return d.unread_count > 0 || d.unread_mentions_count > 0 && !ChatObject.isMonoForum(chat);
@@ -22405,7 +22405,7 @@ public class MessagesController extends BaseController implements NotificationCe
         int unreadCount = d.unread_count;
         TLGen_Chat chatLocal = getChat(-d.id);
         if (chatLocal != null && (chatLocal.forum || chatLocal.monoforum)) {
-            unreadCount = topicsController.getForumUnreadCount(-d.id)[0];
+            unreadCount = topicsController.getForumUnreadCount(-d.id, false)[0];
         }
         return unreadCount;
     }

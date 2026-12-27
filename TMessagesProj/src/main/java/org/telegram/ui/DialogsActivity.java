@@ -391,7 +391,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             return dialogsType == DIALOGS_TYPE_DEFAULT || dialogsType == 7 || dialogsType == 8;
         }
 
-        boolean updating;
+        private boolean rowRefreshScheduled;
+        private boolean needsListDiff;
 
         Runnable saveScrollPositionRunnable = () -> {
             if (listView != null && listView.getScrollState() == RecyclerView.SCROLL_STATE_IDLE && listView.getChildCount() > 0 && listView.getLayoutManager() != null) {
@@ -428,11 +429,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
         };
 
-        Runnable updateListRunnable = () -> {
-            dialogsAdapter.updateList(saveScrollPositionRunnable);
+        private final Runnable updateListRunnable = () -> {
+            rowRefreshScheduled = false;
+            if (needsListDiff) {
+                needsListDiff = false;
+                dialogsAdapter.updateList(saveScrollPositionRunnable);
+            }
             invalidateScrollY = true;
             listView.updateDialogsOnNextDraw = true;
-            updating = false;
             listView.invalidate();
         };
 
@@ -473,16 +477,22 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             if (isPaused) {
                 return;
             }
+            // A data change must upgrade a pending resume-only content refresh.
+            needsListDiff = true;
             if (animated) {
                 AndroidUtilities.cancelRunOnUIThread(updateListRunnable);
                 listView.setItemAnimator(dialogsItemAnimator);
                 updateListRunnable.run();
                 return;
             }
-            if (updating) {
+            scheduleRowRefresh();
+        }
+
+        private void scheduleRowRefresh() {
+            if (rowRefreshScheduled) {
                 return;
             }
-            updating = true;
+            rowRefreshScheduled = true;
             if (!dialogsItemAnimator.isRunning()) {
                 listView.setItemAnimator(null);
             }
@@ -7235,7 +7245,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (searchIsShowed) {
             AndroidUtilities.requestAdjustResize(getParentActivity(), classGuid);
         }
-        updateVisibleRows(0, false);
+        updateVisibleRows(0, false, true);
         updateProxyButton(false, true);
         updateStoriesVisibility(false);
         checkSuggestClearDatabase();
@@ -11475,10 +11485,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void updateVisibleRows(int mask) {
-        updateVisibleRows(mask, true);
+        updateVisibleRows(mask, true, false);
     }
 
-    private void updateVisibleRows(int mask, boolean animated) {
+    private void updateVisibleRows(int mask, boolean animated, boolean listsUpdatedOnResume) {
         if ((dialogsListFrozen && (mask & MessagesController.UPDATE_MASK_REORDER) == 0) || isPaused) {
             return;
         }
@@ -11503,7 +11513,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
             if ((mask & MessagesController.UPDATE_MASK_NEW_MESSAGE) != 0 || mask == 0) {
                 if (viewPage != null) {
-                    viewPage.updateList(false);
+                    if (listsUpdatedOnResume && list.getChildCount() > 0) {
+                        // onResume already updated the adapter. Refresh cell contents on draw as usual.
+                        viewPage.scheduleRowRefresh();
+                    } else {
+                        viewPage.updateList(false);
+                    }
                     continue;
                 }
             }

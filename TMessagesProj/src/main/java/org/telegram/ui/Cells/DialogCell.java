@@ -6367,7 +6367,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                     (dialog.unread_poll_votes_count > 0 ? (1 << 21) : 0);
 
             if (isForumCell()) {
-                int[] f = MessagesController.getInstance(currentAccount).getTopicsController().getForumUnreadCount(-currentDialogId);
+                int[] f = MessagesController.getInstance(currentAccount).getTopicsController().getForumUnreadCount(-currentDialogId, false);
                 if (f[2] > 0) {
                     readHash |= (1 << 20);
                 }
