@@ -117,19 +117,21 @@ public class ProfileGooeyView extends FrameLayout {
     }
 
     public void setIntensity(float intensity) {
+        if (this.intensity == intensity) return;
         this.intensity = intensity;
-        impl.setIntensity(intensity);
         invalidate();
     }
 
     public void setPullProgress(float pullProgress) {
+        // During a morph the child can move or scale independently (e.g. press release).
+        if (this.pullProgress == pullProgress && !enabled) return;
         this.pullProgress = pullProgress;
         invalidate();
     }
 
     public void setBlurIntensity(float intensity) {
+        if (blurIntensity == intensity) return;
         this.blurIntensity = intensity;
-        impl.setBlurIntensity(intensity);
         invalidate();
     }
 
@@ -147,7 +149,7 @@ public class ProfileGooeyView extends FrameLayout {
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
-        impl.release();
+        impl.onDetachedFromWindow();
     }
 
     @Override
@@ -167,12 +169,14 @@ public class ProfileGooeyView extends FrameLayout {
             super.draw(canvas);
             return;
         }
-        impl.draw(c -> {
-            c.save();
-            c.translate(0, dp(BLACK_KING_BAR));
-            super.draw(c);
-            c.restore();
-        }, canvas);
+        impl.draw(canvas);
+    }
+
+    private void drawAvatar(Canvas canvas) {
+        canvas.save();
+        canvas.translate(0, dp(BLACK_KING_BAR));
+        super.draw(canvas);
+        canvas.restore();
     }
 
     private final class CPUImpl implements Impl {
@@ -203,24 +207,25 @@ public class ProfileGooeyView extends FrameLayout {
 
         @Override
         public void onSizeChanged(int w, int h) {
-            if (bitmap != null) {
-                bitmap.recycle();
-                bitmap = null;
-            }
-
             optimizedW = Math.min(dp(120), w);
             optimizedH = Math.min(dp(220), h);
 
-            bitmapOrigW = optimizedW;
-            bitmapOrigH = optimizedH + dp(BLACK_KING_BAR);
-            bitmap = Bitmap.createBitmap((int) (bitmapOrigW / scaleConst), (int) (bitmapOrigH / scaleConst), Bitmap.Config.ARGB_8888);
-
-            bitmapCanvas = new Canvas(bitmap);
+            if (bitmapOrigW != optimizedW || bitmapOrigH != optimizedH + dp(BLACK_KING_BAR)) {
+                bitmapOrigW = optimizedW;
+                bitmapOrigH = optimizedH + dp(BLACK_KING_BAR);
+                bitmap = null;
+                bitmapCanvas = null;
+            }
         }
 
         @Override
-        public void draw(Drawer drawer, Canvas canvas) {
-            if (bitmap == null || bitmap.isRecycled()) return;
+        public void onDetachedFromWindow() {
+            bitmap = null;
+            bitmapCanvas = null;
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
 
             final float v = (MathUtils.clamp(blurIntensity, 0.2f, 0.3f) - 0.2f) / (0.3f - 0.2f);
             final int alpha = (int) ((1f - v) * 0xFF);
@@ -231,12 +236,16 @@ public class ProfileGooeyView extends FrameLayout {
             canvas.translate(0, -dp(BLACK_KING_BAR));
 
             if (alpha != 255) {
+                if (bitmap == null) {
+                    bitmap = Bitmap.createBitmap(Math.max(1, (int) (bitmapOrigW / scaleConst)), Math.max(1, (int) (bitmapOrigH / scaleConst)), Bitmap.Config.ARGB_8888);
+                    bitmapCanvas = new Canvas(bitmap);
+                }
                 bitmap.eraseColor(0);
 
                 bitmapCanvas.save();
                 bitmapCanvas.scale((float) bitmap.getWidth() / bitmapOrigW, (float) bitmap.getHeight() / bitmapOrigH);
                 bitmapCanvas.translate(-optimizedOffsetX, 0);
-                drawer.draw(bitmapCanvas);
+                drawAvatar(bitmapCanvas);
                 bitmapCanvas.restore();
 
 
@@ -280,7 +289,7 @@ public class ProfileGooeyView extends FrameLayout {
                 if (alpha != 255) {
                     canvas.saveLayerAlpha(optimizedOffsetX, 0, optimizedOffsetX + optimizedW, optimizedH, alpha);
                 }
-                drawer.draw(canvas);
+                drawAvatar(canvas);
                 if (alpha != 255) {
                     canvas.restore();
                 }
@@ -303,20 +312,14 @@ public class ProfileGooeyView extends FrameLayout {
         private final RectF temp = new RectF();
 
         private final Paint blackNodePaint = new Paint();
-        private boolean effectsReleased;
+        private float appliedIntensity = Float.NaN;
+        private float appliedBlurRadius;
 
         private GPUImpl(float factorMult) {
             this.factorMult = factorMult;
 
             blackNodePaint.setColor(Color.BLACK);
             blackNodePaint.setBlendMode(BlendMode.SRC_IN);
-        }
-
-        @Override
-        public void setIntensity(float intensity) {
-            effectsReleased = false;
-            effectNode.setRenderEffect(RenderEffect.createBlurEffect(intensity, intensity, Shader.TileMode.CLAMP));
-            effectNotchNode.setRenderEffect(RenderEffect.createBlurEffect(intensity, intensity, Shader.TileMode.CLAMP));
             filter.setColorFilter(new ColorMatrixColorFilter(new float[] {
                 1f, 0f, 0f, 0f, 0f,
                 0f, 1f, 0f, 0f, 0f,
@@ -325,18 +328,26 @@ public class ProfileGooeyView extends FrameLayout {
             }));
         }
 
-        @Override
-        public void setBlurIntensity(float blurIntensity) {
-            if (blurIntensity == 0) {
-                blurNode.setRenderEffect(null);
-                return;
+        // Progress is also assigned at rest. Materialize only the effects used by
+        // this hardware draw, keeping the exact unquantized radius during motion.
+        private void updateEffects() {
+            if (appliedIntensity != intensity) {
+                RenderEffect effect = RenderEffect.createBlurEffect(intensity, intensity, Shader.TileMode.CLAMP);
+                effectNode.setRenderEffect(effect);
+                effectNotchNode.setRenderEffect(effect);
+                appliedIntensity = intensity;
             }
-            blurNode.setRenderEffect(RenderEffect.createBlurEffect(blurIntensity * intensity / factorMult, blurIntensity * intensity / factorMult, Shader.TileMode.DECAL));
+            final float radius = blurIntensity * intensity / factorMult;
+            if (appliedBlurRadius != radius) {
+                blurNode.setRenderEffect(radius == 0 ? null : RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL));
+                appliedBlurRadius = radius;
+            }
         }
 
         @Override
         public void release() {
-            effectsReleased = true;
+            appliedIntensity = Float.NaN;
+            appliedBlurRadius = 0;
             node.discardDisplayList();
             effectNotchNode.setRenderEffect(null);
             effectNotchNode.discardDisplayList();
@@ -349,14 +360,11 @@ public class ProfileGooeyView extends FrameLayout {
         private final RectF wholeOptimized = new RectF();
 
         @Override
-        public void draw(Drawer drawer, @NonNull Canvas canvas) {
+        public void draw(@NonNull Canvas canvas) {
             if (!canvas.isHardwareAccelerated()) {
                 return;
             }
-            if (effectsReleased) {
-                setIntensity(intensity);
-                setBlurIntensity(blurIntensity);
-            }
+            updateEffects();
             Canvas c;
 
             whole.set(0, 0, getWidth(), getHeight());
@@ -385,7 +393,6 @@ public class ProfileGooeyView extends FrameLayout {
             final float top = wholeOptimized.top;
 
             node.setPosition(0, 0, width, height);
-            blurNode.setPosition(0, 0, width, height);
             effectNode.setPosition(0, 0, width, height);
             effectNotchNode.setPosition(0, 0, width, height);
             wholeOptimized.set(0, 0, width, height);
@@ -398,15 +405,18 @@ public class ProfileGooeyView extends FrameLayout {
             c.translate(-left, -top);
             final int imageAlphaNoClamp = (int) ((1f - ilerp(pullProgress, 0.5f, 1.0f)) * 255);
             final int imageAlpha = MathUtils.clamp(imageAlphaNoClamp, 0, 255);
-            drawer.draw(c);
+            drawAvatar(c);
             node.endRecording();
 
             // Blur only buffer
             float blurScaleFactor = factorMult / 4f + 1f + blurIntensity * 0.5f * factorMult + (factorMult - 1f) * 2f;
-            c = blurNode.beginRecording();
-            c.scale(1f / blurScaleFactor, 1f / blurScaleFactor, 0, 0);
-            c.drawRenderNode(node);
-            blurNode.endRecording();
+            if (blurIntensity != 0) {
+                blurNode.setPosition(0, 0, width, height);
+                c = blurNode.beginRecording();
+                c.scale(1f / blurScaleFactor, 1f / blurScaleFactor, 0, 0);
+                c.drawRenderNode(node);
+                blurNode.endRecording();
+            }
 
             // Blur + filter buffer
             float gooScaleFactor = 2f + factorMult;
@@ -538,14 +548,9 @@ public class ProfileGooeyView extends FrameLayout {
     }
 
     private interface Impl {
-        default void setIntensity(float intensity) {}
-        default void setBlurIntensity(float intensity) {}
         default void onSizeChanged(int w, int h) {}
         default void release() {}
-        void draw(Drawer drawer, Canvas canvas);
-    }
-
-    private interface Drawer {
+        default void onDetachedFromWindow() { release(); }
         void draw(Canvas canvas);
     }
 }

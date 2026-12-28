@@ -1186,9 +1186,12 @@ public class TranscribeButton {
     }
 
     /** The chat closes: its on-device transcriptions stop (a long voice message takes minutes). */
-    public static void stopLocal(long dialogId) {
+    public static void stopLocal(int account, long dialogId, long savedDialogId) {
         for (MessageObject m : new ArrayList<>(localTranscriptions.values())) {
-            if (m.getDialogId() == dialogId) stopLocal(m);
+            if (m.currentAccount == account && m.getDialogId() == dialogId
+                    && (savedDialogId == 0 || m.getSavedDialogId() == savedDialogId)) {
+                stopLocal(m);
+            }
         }
     }
 

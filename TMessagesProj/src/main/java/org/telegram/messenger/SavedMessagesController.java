@@ -33,6 +33,11 @@ public class SavedMessagesController {
     }
 
     public void cleanup() {
+        // In-flight requests can finish after the account has been cleared.
+        for (int i = 0; i < checkMessagesCallbacks.size(); i++) {
+            checkMessagesCallbacks.valueAt(i).clear();
+        }
+        checkMessagesCallbacks.clear();
         cachedDialogs.clear();
         loadedDialogs.clear();
         dialogsLoaded = false;
@@ -1142,6 +1147,16 @@ public class SavedMessagesController {
     }
 
     private final LongSparseArray<ArrayList<Utilities.Callback<Boolean>>> checkMessagesCallbacks = new LongSparseArray<>();
+
+    public void removeSavedMessagesCallback(long did, Utilities.Callback<Boolean> callback) {
+        final ArrayList<Utilities.Callback<Boolean>> callbacks = checkMessagesCallbacks.get(did);
+        if (callbacks != null) {
+            // The same request can still be needed by another owner or checkSavedDialogCount.
+            callbacks.remove(callback);
+        }
+    }
+
+    /** A null result means the check failed, not that the history is empty. */
     public void hasSavedMessages(long did, Utilities.Callback<Boolean> whenDone) {
         final SavedDialog savedDialog = findSavedDialog(did);
         if (savedDialog != null && savedDialog.messagesCount > 0 && savedDialog.messagesCountLoaded) {
@@ -1149,14 +1164,14 @@ public class SavedMessagesController {
             return;
         }
 
-        ArrayList<Utilities.Callback<Boolean>> existingCallbacks = checkMessagesCallbacks.get(did);
+        final ArrayList<Utilities.Callback<Boolean>> existingCallbacks = checkMessagesCallbacks.get(did);
         if (existingCallbacks != null) {
             if (whenDone != null) existingCallbacks.add(whenDone);
             return;
         }
-        existingCallbacks = new ArrayList<>();
-        if (whenDone != null) existingCallbacks.add(whenDone);
-        checkMessagesCallbacks.put(did, existingCallbacks);
+        final ArrayList<Utilities.Callback<Boolean>> callbacks = new ArrayList<>();
+        if (whenDone != null) callbacks.add(whenDone);
+        checkMessagesCallbacks.put(did, callbacks);
 
         TLMethod_messages_getSavedHistory req = new TLMethod_messages_getSavedHistory();
         req.peer = MessagesController.getInstance(currentAccount).getInputPeer(did);
@@ -1166,6 +1181,11 @@ public class SavedMessagesController {
         req.offset_date = Integer.MAX_VALUE;
         req.add_offset = -1;
         ConnectionsManager.getInstance(currentAccount).sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+            if (checkMessagesCallbacks.get(did) != callbacks) {
+                return;
+            }
+            // A failed check is not an empty history. Release the batch and let the next caller retry.
+            checkMessagesCallbacks.remove(did);
             if (res instanceof TLGen_messages_Messages) {
                 TLGen_messages_Messages r = (TLGen_messages_Messages) res;
                 int count = r.messages.size();
@@ -1192,12 +1212,12 @@ public class SavedMessagesController {
                     }
                 }
 
-                ArrayList<Utilities.Callback<Boolean>> callbacks = checkMessagesCallbacks.get(did);
-                checkMessagesCallbacks.remove(did);
-                if (callbacks != null) {
-                    for (int i = 0; i < callbacks.size(); ++i) {
-                        callbacks.get(i).run(hasMessages);
-                    }
+                for (int i = 0; i < callbacks.size(); ++i) {
+                    callbacks.get(i).run(hasMessages);
+                }
+            } else {
+                for (int i = 0; i < callbacks.size(); ++i) {
+                    callbacks.get(i).run(null);
                 }
             }
         }));

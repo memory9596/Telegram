@@ -3004,7 +3004,10 @@ public class ChatActivity extends BaseFragment implements
 
         dialog_id_Long = dialog_id;
 
-        transitionAnimationGlobalIndex = NotificationCenter.getGlobalInstance().setAnimationInProgress(transitionAnimationGlobalIndex, new int[0]);
+        // An embedded chat opens instantly and never receives a navigation transition end.
+        if (!isInsideContainer) {
+            transitionAnimationGlobalIndex = NotificationCenter.getGlobalInstance().setAnimationInProgress(transitionAnimationGlobalIndex, new int[0]);
+        }
 
         if (currentUser != null && Build.VERSION.SDK_INT < 23) {
             MediaController.getInstance().startMediaObserver();
@@ -3519,7 +3522,8 @@ public class ChatActivity extends BaseFragment implements
     public void onFragmentDestroy() {
         AndroidUtilities.cancelRunOnUIThread(addToChatsOfferEnd); // [NEWS-ADD-CHATS]
         if (channelMembershipMenu != null) channelMembershipMenu.dismissImmediately();
-        TranscribeButton.stopLocal(dialog_id); // [DICTATION] on-device transcriptions of this chat's voice messages
+        // Saved subdialogs all have the same dialog_id, but own different recordings.
+        TranscribeButton.stopLocal(currentAccount, dialog_id, getSavedDialogId());
         getMessagesController().setSkipPeerDialogOnLoad(classGuid, false);
         cancelPendingQuickShare();
         discardScrimCellRenderNode();
@@ -3625,7 +3629,7 @@ public class ChatActivity extends BaseFragment implements
         chatThemeBottomSheet = null;
 
         INavigationLayout parentLayout = getParentLayout();
-        if (parentLayout != null && parentLayout.getFragmentStack() != null) {
+        if (!isInsideContainer && parentLayout != null && parentLayout.getFragmentStack() != null) {
             BackButtonMenu.clearPulledDialogs(this, parentLayout.getFragmentStack().indexOf(this) - (replacingChatActivity ? 0 : 1));
         }
         replacingChatActivity = false;
@@ -15071,11 +15075,15 @@ public class ChatActivity extends BaseFragment implements
     @Override
     public void onRemoveFromParent() {
         removingFromParent = true;
-        MessageObject messageObject = MediaController.getInstance().getPlayingMessageObject();
-        if (messageObject != null && messageObject.isVideo()) {
-            MediaController.getInstance().cleanupPlayer(true, true);
-        } else {
-            MediaController.getInstance().setTextureView(videoTextureView, null, null, false);
+        MediaController mediaController = MediaController.getInstance();
+        // A cached tab can be destroyed long after another page took the player.
+        if (!isInsideContainer || mediaController.isCurrentTextureView(videoTextureView)) {
+            MessageObject messageObject = mediaController.getPlayingMessageObject();
+            if (messageObject != null && messageObject.isVideo()) {
+                mediaController.cleanupPlayer(true, true);
+            } else {
+                mediaController.setTextureView(videoTextureView, null, null, false);
+            }
         }
         if (starReactionsOverlay != null) {
             starReactionsOverlay.setMessageCell(null);
@@ -17356,6 +17364,26 @@ public class ChatActivity extends BaseFragment implements
         }
     }
 
+    private boolean canBindEmbeddedVideo(MessageObject message) {
+        if (!isInsideContainer || chatMode != MODE_SAVED) return true;
+        return !paused && fragmentView.isShown() && message.currentAccount == currentAccount
+                && message.getDialogId() == dialog_id && message.getSavedDialogId() == getSavedDialogId();
+    }
+
+    private boolean canUpdateVideoVisibility() {
+        return !isInsideContainer || !paused && fragmentView.isShown()
+                && MediaController.getInstance().isCurrentTextureView(videoTextureView);
+    }
+
+    private void bindPlayingVideo() {
+        final MediaController mediaController = MediaController.getInstance();
+        MessageObject message = mediaController.getPlayingMessageObject();
+        if (message != null && (message.isRoundVideo() || message.isVideo()) && message.eventId == 0
+                && message.getDialogId() == dialog_id && canBindEmbeddedVideo(message)) {
+            mediaController.setTextureView(createTextureView(false), aspectRatioFrameLayout, videoPlayerContainer, true);
+        }
+    }
+
     public void updateTextureViewPosition(boolean needVisibleUpdate, boolean needScroll) {
         if (fragmentView == null || paused) {
             return;
@@ -17421,7 +17449,7 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
         }
-        if (needVisibleUpdate && videoPlayerContainer != null) {
+        if (needVisibleUpdate && videoPlayerContainer != null && canUpdateVideoVisibility()) {
             MessageObject messageObject = MediaController.getInstance().getPlayingMessageObject();
             if (messageObject != null && messageObject.eventId == 0) {
                 if (!foundTextureViewMessage) {
@@ -17941,7 +17969,7 @@ public class ChatActivity extends BaseFragment implements
         }
         getMessagesController().addToPollsQueue(dialog_id, pollsToCheck);
         chatMessagesMetadataController.checkMessages(chatAdapter, maxAdapterPosition, minAdapterPosition, currentTime);
-        if (videoPlayerContainer != null) {
+        if (videoPlayerContainer != null && canUpdateVideoVisibility()) {
             if (!foundTextureViewMessage) {
                 MessageObject messageObject = MediaController.getInstance().getPlayingMessageObject();
                 if (messageObject != null) {
@@ -19442,16 +19470,14 @@ public class ChatActivity extends BaseFragment implements
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             if (isInsideContainer) {
+                removingFromParent = false;
                 adjustPanLayoutHelper.setResizableView(contentView);
             } else if (parentLayout != null && parentLayout.isSheet()) {
                 adjustPanLayoutHelper.setResizableView((FrameLayout) parentLayout.getView().getParent().getParent().getParent().getParent());
             }
             adjustPanLayoutHelper.onAttach();
             chatActivityEnterView.setAdjustPanLayoutHelper(adjustPanLayoutHelper);
-            MessageObject messageObject = MediaController.getInstance().getPlayingMessageObject();
-            if (messageObject != null && (messageObject.isRoundVideo() || messageObject.isVideo()) && messageObject.eventId == 0 && messageObject.getDialogId() == dialog_id) {
-                MediaController.getInstance().setTextureView(createTextureView(false), aspectRatioFrameLayout, videoPlayerContainer, true);
-            }
+            bindPlayingVideo();
             if (pullingDownDrawable != null) {
                 pullingDownDrawable.onAttach();
             }
@@ -25217,7 +25243,8 @@ public class ChatActivity extends BaseFragment implements
             }
             sendSecretMessageRead(messageObject, true);
 
-            if ((messageObject.isRoundVideo() || messageObject.isVideo()) && fragmentView != null && fragmentView.getParent() != null) {
+            if ((messageObject.isRoundVideo() || messageObject.isVideo()) && fragmentView != null
+                    && fragmentView.getParent() != null && canBindEmbeddedVideo(messageObject)) {
                 if (!messageObject.isVoiceTranscriptionOpen()) {
                     MediaController.getInstance().setTextureView(createTextureView(true), aspectRatioFrameLayout, videoPlayerContainer, true);
                     boolean needScroll = false;
@@ -32492,6 +32519,11 @@ public class ChatActivity extends BaseFragment implements
         }
 
         paused = false;
+        if (isInsideContainer && chatMode == MODE_SAVED && fragmentView != null && fragmentView.isShown()
+                && !MediaController.getInstance().isCurrentTextureView(videoTextureView)) {
+            // The page may become visible again without another window attachment.
+            bindPlayingVideo();
+        }
         pausedOnLastMessage = false;
         checkScrollForLoad(false);
         if (wasPaused) {
@@ -32739,7 +32771,12 @@ public class ChatActivity extends BaseFragment implements
                     editor.remove("diditem" + NotificationsController.getSharedPrefKey(dialog_id, getTopicId()));
                     editor.remove("diditemo" + NotificationsController.getSharedPrefKey(dialog_id, getTopicId()));
                 }
-                editor.commit();
+                if (isInsideContainer) {
+                    // A saved-messages page can detach in the middle of a scroll.
+                    editor.apply();
+                } else {
+                    editor.commit();
+                }
             }
 
             if (currentUser != null) {

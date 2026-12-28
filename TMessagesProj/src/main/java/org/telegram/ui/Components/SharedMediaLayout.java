@@ -60,7 +60,6 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
-import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.view.animation.Interpolator;
 import android.widget.EditText;
@@ -750,17 +749,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                 dialogId = chatActivity.getDialogId();
                 mergeDialogId = chatActivity.getMergeDialogId();
                 topicId = chatActivity.getTopicId();
-                if (dialogId != fragment.getUserConfig().getClientUserId()) {
-                    fragment.getMessagesController().getSavedMessagesController().hasSavedMessages(dialogId, hasMessages -> {
-                        this.hasSavedMessages = hasMessages;
-                        this.checkedHasSavedMessages = true;
-                        if (hasSavedMessages) {
-                            for (int a = 0, N = delegates.size(); a < N; a++) {
-                                delegates.get(a).mediaCountUpdated();
-                            }
-                        }
-                    });
-                }
+                checkSavedMessages();
             } else if (fragment instanceof ProfileActivity) {
                 ProfileActivity profileActivity = (ProfileActivity) fragment;
                 if (profileActivity.saved) {
@@ -774,17 +763,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                         setChatInfo(chatInfo);
                     }
 
-                    if (dialogId != fragment.getUserConfig().getClientUserId()) {
-                        fragment.getMessagesController().getSavedMessagesController().hasSavedMessages(dialogId, hasMessages -> {
-                            this.hasSavedMessages = hasMessages;
-                            this.checkedHasSavedMessages = true;
-                            if (hasSavedMessages) {
-                                for (int a = 0, N = delegates.size(); a < N; a++) {
-                                    delegates.get(a).mediaCountUpdated();
-                                }
-                            }
-                        });
-                    }
+                    checkSavedMessages();
                 }
             } else if (fragment instanceof MediaActivity) {
                 MediaActivity mediaActivity = (MediaActivity) fragment;
@@ -828,8 +807,39 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                 .add(NotificationCenter.savedMessagesDialogsUpdate);
         }
 
+        private Utilities.Callback<Boolean> savedMessagesCallback;
+        private boolean retrySavedMessagesCheck;
+
+        private void checkSavedMessages() {
+            if (dialogId == parentFragment.getUserConfig().getClientUserId()) {
+                return;
+            }
+            savedMessagesCallback = hasMessages -> {
+                // The controller may already be dispatching the batch when the owner is destroyed.
+                if (savedMessagesCallback == null) return;
+                savedMessagesCallback = null;
+                if (hasMessages == null) {
+                    retrySavedMessagesCheck = true;
+                    return;
+                }
+                hasSavedMessages = hasMessages;
+                checkedHasSavedMessages = true;
+                if (hasSavedMessages) {
+                    for (int a = 0, N = delegates.size(); a < N; a++) {
+                        delegates.get(a).mediaCountUpdated();
+                    }
+                }
+            };
+            parentFragment.getMessagesController().getSavedMessagesController().hasSavedMessages(dialogId, savedMessagesCallback);
+        }
+
         public void addDelegate(SharedMediaPreloaderDelegate delegate) {
             delegates.add(delegate);
+            // Chat and profile can share a preloader across multiple visits.
+            if (retrySavedMessagesCheck) {
+                retrySavedMessagesCheck = false;
+                checkSavedMessages();
+            }
         }
 
         public void removeDelegate(SharedMediaPreloaderDelegate delegate) {
@@ -839,6 +849,11 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
         public void onDestroy(BaseFragment fragment) {
             if (fragment != parentFragment) {
                 return;
+            }
+            retrySavedMessagesCheck = false;
+            if (savedMessagesCallback != null) {
+                parentFragment.getMessagesController().getSavedMessagesController().removeSavedMessagesCallback(dialogId, savedMessagesCallback);
+                savedMessagesCallback = null;
             }
             delegates.clear();
             if (observersGroup != null) {
@@ -1146,6 +1161,10 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                 }
             } else if (id == NotificationCenter.savedMessagesDialogsUpdate) {
                 final boolean newHasMessages = (parentFragment != null && parentFragment.getMessagesController().getSavedMessagesController().containsDialog(dialogId));
+                if (retrySavedMessagesCheck && newHasMessages) {
+                    retrySavedMessagesCheck = false;
+                    checkedHasSavedMessages = true;
+                }
                 if (checkedHasSavedMessages && hasSavedMessages != newHasMessages) {
                     hasSavedMessages = newHasMessages;
                     for (int a = 0, N = delegates.size(); a < N; a++) {
@@ -1258,7 +1277,9 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                     object.imageReceiver = imageReceiver;
                     object.allowTakeAnimation = true;
                     object.radius = object.imageReceiver.getRoundRadius(true);
-                    object.thumb = object.imageReceiver.getBitmapSafe();
+                    if (needPreview) {
+                        object.thumb = object.imageReceiver.getBitmapSafe();
+                    }
                     object.parentView.getLocationInWindow(coords);
                     object.clipTopAddition = 0;
                     object.starOffset = sharedMediaData[0].startOffset;
@@ -4352,6 +4373,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
     }
 
     protected void onSelectedTabChanged() {
+        if (destroyed) return;
         boolean pollerEnabled = isStoriesView() || isArchivedOnlyStoriesView();
         if (archivedStoriesAdapter.poller != null) {
             archivedStoriesAdapter.poller.start(pollerEnabled && getClosestTab() == TAB_ARCHIVED_STORIES);
@@ -4404,19 +4426,20 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
         return false;
     }
 
-    public void onDestroy() {
-        observersGroup.removeAllObservers();
+    private boolean destroyed;
 
-        if (storiesAdapter != null && storiesAdapter.storiesList != null) {
-            storiesAdapter.destroy();
+    public void onDestroy() {
+        if (destroyed) return;
+        destroyed = true;
+        observersGroup.removeAllObservers();
+        if (savedMessagesContainer != null) {
+            savedMessagesContainer.onDestroy();
         }
-        if (archivedStoriesAdapter != null && archivedStoriesAdapter.storiesList != null) {
-            archivedStoriesAdapter.destroy();
-        }
-        for (StoryAlbumData data: storyAlbumsById.values()) {
-            if (data.adapter.storiesList != null) {
-                data.adapter.destroy();
-            }
+
+        if (storiesAdapter != null) storiesAdapter.destroy();
+        if (archivedStoriesAdapter != null) archivedStoriesAdapter.destroy();
+        for (StoryAlbumData data : storyAlbumsById.values()) {
+            data.adapter.destroy();
         }
     }
 
@@ -6017,6 +6040,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
     SparseArray<Float> messageAlphaEnter = new SparseArray<>();
 
     private void animateItemsEnter(final RecyclerListView finalListView, int oldItemCount, SparseBooleanArray addedMesages) {
+        if (destroyed) return;
         int n = finalListView.getChildCount();
         View progressView = null;
         for (int i = 0; i < n; i++) {
@@ -6029,11 +6053,13 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
         if (progressView != null) {
             finalListView.removeView(progressView);
         }
-        getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+        // A media row can leave the window before this draw. Remove the listener from
+        // its original observer on detach, and never animate a replacement adapter.
+        final RecyclerView.Adapter adapter = finalListView.getAdapter();
+        AndroidUtilities.doOnPreDraw(finalListView, new Runnable() {
             @Override
-            public boolean onPreDraw() {
-                getViewTreeObserver().removeOnPreDrawListener(this);
-                RecyclerView.Adapter adapter = finalListView.getAdapter();
+            public void run() {
+                if (destroyed || !finalListView.isAttachedToWindow() || finalListView.getAdapter() != adapter) return;
                 if (adapter == photoVideoAdapter || adapter == documentsAdapter || adapter == audioAdapter || adapter == voiceAdapter) {
                     if (addedMesages != null) {
                         int n = finalListView.getChildCount();
@@ -6112,7 +6138,6 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                     }
                     animatorSet.start();
                 }
-                return true;
             }
         });
     }
@@ -6145,20 +6170,10 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
 
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        for (int a = 0; a < mediaPages.length; a++) {
-            if (mediaPages[a].listView != null) {
-                final int num = a;
-                ViewTreeObserver obs = mediaPages[a].listView.getViewTreeObserver();
-                obs.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-                    @Override
-                    public boolean onPreDraw() {
-                        mediaPages[num].getViewTreeObserver().removeOnPreDrawListener(this);
-                        fixLayoutInternal(num);
-                        return true;
-                    }
-                });
-            }
-        }
+        // Tabs can swap slots before pre-draw. Only the active slot needs reflow.
+        AndroidUtilities.doOnPreDraw(this, () -> {
+            if (!destroyed && isAttachedToWindow()) fixLayoutInternal(0);
+        });
     }
 
     public void setChatInfo(TLGen_ChatFull chatInfo) {
@@ -10013,8 +10028,9 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
 
     public StoriesController.StoriesList searchStoriesList;
     public void updateStoriesList(StoriesController.StoriesList list) {
+        if (destroyed) return;
         searchStoriesList = list;
-        storiesAdapter.storiesList = list;
+        storiesAdapter.replaceStoriesList(list);
         storiesAdapter.notifyDataSetChanged();
     }
 
@@ -10025,7 +10041,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
         private final ArrayList<StoriesController.UploadingStory> uploadingStories = new ArrayList<>();
         @Nullable
         public StoriesController.StoriesList storiesList;
-        private int id;
+        private int id = -1;
 
         private ViewsForPeerStoriesRequester poller;
 
@@ -10098,9 +10114,20 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
             checkColumns();
         }
 
+        private void replaceStoriesList(StoriesController.StoriesList list) {
+            if (list == storiesList) return;
+            if (id != -1) storiesList.unlink(id);
+            storiesList = list;
+            id = list == null ? -1 : list.link();
+        }
+
         public void destroy() {
-            if (storiesList != null) {
+            if (poller != null) {
+                poller.start(false);
+            }
+            if (id != -1) {
                 storiesList.unlink(id);
+                id = -1;
             }
         }
 

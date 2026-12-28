@@ -867,7 +867,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 } else if (chatId != 0) {
                     object.dialogId = -chatId;
                 }
-                object.thumb = object.imageReceiver.getBitmapSafe();
+                if (needPreview) {
+                    object.thumb = object.imageReceiver.getBitmapSafe();
+                }
                 object.size = -1;
                 object.radius = anchorView.getImageReceiver().getRoundRadius(true);
                 object.scale = fromCarousel ? 1f : avatarContainer.getScaleX();

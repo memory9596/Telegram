@@ -204,6 +204,9 @@ public class MediaActivity extends BaseFragment implements SharedMediaLayout.Sha
             initialTab = SharedMediaLayout.TAB_SAVED_DIALOGS;
         }
         final BaseFragmentSimpleGlass glass = getBaseSimpleGlass();
+        if (sharedMediaLayout != null) {
+            sharedMediaLayout.onDestroy();
+        }
         sharedMediaLayout = createSharedMediaLayout(context, glass.factory);
         sharedMediaLayout.setOnTopPanelShiftChanged(this::applyInsets);
         sharedMediaLayout.scrollSlidingTextTabStrip.setOpen(true);

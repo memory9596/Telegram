@@ -18693,8 +18693,16 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
     private NotificationCenter.ObserversGroup observersGroup;
 
+    private void releaseIdleProfile() {
+        if (!isVisible && !isInline && parentFragment instanceof ProfileActivity) {
+            currentPlaceObject = showAfterAnimation = hideAfterAnimation = null;
+            parentFragment = null;
+        }
+    }
+
     public boolean openPhoto(final MessageObject messageObject, final TLRPC.FileLocation fileLocation, final ImageLocation imageLocation, final ImageLocation videoLocation, final ArrayList<MessageObject> messages, final ArrayList<SecureDocument> documents, final List<Object> photos, final int index, final PhotoViewerProvider provider, ChatActivity chatActivity, long dialogId, long mDialogId, long topicId, boolean fullScreenVideo, PageBlocksAdapter pageBlocksAdapter, Integer embedSeekTime) {
         if (parentActivity == null || isVisible || provider == null && checkAnimation() || messageObject == null && fileLocation == null && messages == null && photos == null && documents == null && imageLocation == null && pageBlocksAdapter == null) {
+            releaseIdleProfile();
             return false;
         }
 
@@ -18734,6 +18742,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             wm.addView(windowView, windowLayoutParams);
             onShowView();
         } catch (Exception e) {
+            // onPhotoShow has not taken ownership of the preview yet.
+            if (object != null && object.thumb != null) object.thumb.release();
+            releaseIdleProfile();
             FileLog.e(e);
             return false;
         }
@@ -19448,7 +19459,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         }
         final boolean[] allowStart = new boolean[] { true };
         final Runnable[] start = new Runnable[1];
-        final PlaceProviderObject object = placeProvider == null ? null : placeProvider.getPlaceForPhoto(currentMessageObject, getFileLocation(currentFileLocation), currentIndex, true, true);
+        final PlaceProviderObject object = placeProvider == null ? null : placeProvider.getPlaceForPhoto(currentMessageObject, getFileLocation(currentFileLocation), currentIndex, animated && !isInline, true);
         if (videoPlayer != null && object != null) {
             AnimatedFileDrawable animation = object.imageReceiver.getAnimation();
             if (animation != null) {
@@ -20000,28 +20011,44 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         leftBlur.destroy();
         rightImage.setImageBitmap((Bitmap) null);
         rightBlur.destroy();
-        containerView.post(() -> {
-            animatingImageView.setImageBitmap(null);
-            if (object != null && !AndroidUtilities.isTablet() && object.animatingImageView != null) {
-                object.animatingImageView.setImageBitmap(null);
-            }
+        // The transition has ended. Restore the profile and drop its anchors before a
+        // provider callback can open a different session on this singleton.
+        final int closingGuid = classGuid;
+        final boolean closingProfile = parentFragment instanceof ProfileActivity;
+        if (closingProfile) {
+            onHideView();
+            releaseIdleProfile();
+        }
+        // A new session without a transition won't replace these bitmaps.
+        animatingImageView.setImageBitmap(null);
+        if (object != null && !AndroidUtilities.isTablet() && object.animatingImageView != null) {
+            object.animatingImageView.setImageBitmap(null);
+        }
+        // A detached view may never run View.post. Never remove a reopened window.
+        AndroidUtilities.runOnUIThread(() -> {
+            if (classGuid != closingGuid || isVisible || isInline) return;
             try {
-                if (windowView.getParent() != null) {
+                if (windowView != null && windowView.getParent() != null) {
                     WindowManager wm = (WindowManager) parentActivity.getSystemService(Context.WINDOW_SERVICE);
                     wm.removeView(windowView);
-                    onHideView();
+                    if (!closingProfile) onHideView();
                 }
             } catch (Exception e) {
                 FileLog.e(e);
             }
         });
-        if (placeProvider != null) {
-            placeProvider.willHidePhotoViewer();
+        if (object != null) {
+            object.imageReceiver.setVisible(true, true);
         }
-        groupedPhotosListView.clear();
-        if (placeProvider != null) {
-            placeProvider.onClose();
+        final PhotoViewerProvider closingProvider = placeProvider;
+        if (closingProvider != null) {
+            closingProvider.willHidePhotoViewer();
         }
+        if (classGuid == closingGuid && !isVisible && !isInline) groupedPhotosListView.clear();
+        if (closingProvider != null) {
+            closingProvider.onClose();
+        }
+        if (classGuid != closingGuid || isVisible || isInline) return;
         placeProvider = null;
         selectedPhotosAdapter.notifyDataSetChanged();
         pageBlocksAdapter = null;
@@ -20029,9 +20056,6 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         shownControlsByEnd = false;
         videoCutStart = 0;
         videoCutEnd = 1f;
-        if (object != null) {
-            object.imageReceiver.setVisible(true, true);
-        }
         if (parentChatActivity != null) {
             parentChatActivity.getFragmentView().invalidate();
         }

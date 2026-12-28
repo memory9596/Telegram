@@ -69,6 +69,7 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.collection.LongSparseArray;
+import androidx.collection.MutableLongObjectMap;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -477,6 +478,11 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             return;
         }
         boolean visible = isFilterTabsVisible();
+        if (visible) {
+            folderPagePreparer.schedule();
+        } else {
+            folderPagePreparer.stop();
+        }
         int visibility = visible ? View.VISIBLE : View.GONE;
         float progress = visible ? 1f : 0f;
         if (filterTabsAnimator != null) {
@@ -768,7 +774,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         if (filter == null || filter.id == selectedDialogFilterId) return false;
         if (folderTargetTabId >= 0) finishFolderTransition(false);
         cacheCurrentFolderPage();
-        transitionFolderPage = getFolderPage(filter.id);
+        transitionFolderPage = getFolderPage(filter.id, -1);
         folderGridView = transitionFolderPage.view;
         folderListAdapter = transitionFolderPage.adapter;
         folderLayoutManager = transitionFolderPage.manager;
@@ -842,11 +848,11 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         return cacheCurrentFolderPage();
     }
 
-    private FolderPage getFolderPage(int filterId) {
+    private FolderPage getFolderPage(int filterId, int keepFilterId) {
         for (FolderPage page : folderPages) if (page.filterId == filterId) return page;
         if (folderPages.size() >= 3) {
             for (FolderPage page : folderPages) {
-                if (page.view != gridView && page != transitionFolderPage) {
+                if (page.view != gridView && page != transitionFolderPage && page.filterId != keepFilterId) {
                     page.filterId = filterId;
                     page.ready = false;
                     page.preparationPosition = 0;
@@ -956,13 +962,15 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         private boolean scheduled;
 
         void schedule() {
-            if (scheduled || shareClosed || !fullyShown) return;
+            if (scheduled || shareClosed || !fullyShown || !isFilterTabsVisible()) return;
             scheduled = true;
             containerView.post(this);
         }
 
         void stop() {
+            if (!scheduled) return;
             scheduled = false;
+            nextFrame = 0;
             containerView.removeCallbacks(this);
             Choreographer.getInstance().removeFrameCallback(this);
         }
@@ -976,7 +984,13 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         @Override
         public void doFrame(long frameTimeNanos) {
             if (!scheduled || shareClosed) return;
-            if (!isFilterTabsVisible() || maybeFolderSwipe || trackingFolderSwipe
+            // During a transition the outgoing grid still occupies one of three slots.
+            // finishFolderTransition schedules preparation for the final selection.
+            if (!isFilterTabsVisible() || transitionFolderPage != null) {
+                stop();
+                return;
+            }
+            if (maybeFolderSwipe || trackingFolderSwipe
                     || gridView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE
                     || gridView.isComputingLayout()) {
                 containerView.postDelayed(this, 80);
@@ -987,7 +1001,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             nextFrame += QuickShareCells.PREPARATION_INTERVAL_NS;
             if (nextFrame <= frameTimeNanos) nextFrame = frameTimeNanos + QuickShareCells.PREPARATION_INTERVAL_NS;
             cacheCurrentFolderPage();
-            int fromId = folderTargetTabId >= 0 ? folderTargetTabId : getSelectedFolderTabId();
+            int fromId = getSelectedFolderTabId();
             int nextId = -1, previousId = -1;
             for (int i = 0; i < filterTabsView.getTabsCount(); i++) {
                 FilterTabsView.Tab tab = filterTabsView.getTab(i);
@@ -1003,7 +1017,11 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             for (int side = 0; side < 2; side++) {
                 int candidate = side == 0 ? nextId : previousId;
                 if (candidate < 0 || candidate >= filters.size() || filters.get(candidate) == null) continue;
-                FolderPage possible = getFolderPage(filters.get(candidate).id);
+                // After a nonadjacent jump the first reusable slot can be the other
+                // neighbor. Evicting it here would make the two sides alternate forever.
+                int other = side == 0 ? previousId : nextId;
+                int keepId = other >= 0 && other < filters.size() && filters.get(other) != null ? filters.get(other).id : -1;
+                FolderPage possible = getFolderPage(filters.get(candidate).id, keepId);
                 if (possible.view != gridView && possible != transitionFolderPage && !possible.isReady()) { page = possible; break; }
             }
             if (page == null) { scheduled = false; return; }
@@ -4240,6 +4258,9 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             return;
         }
         shareClosed = true;
+        if (searchAdapter != null) {
+            searchAdapter.cancelSearch();
+        }
         if (filterTabsAnimator != null) {
             filterTabsAnimator.removeAllListeners();
             filterTabsAnimator.cancel();
@@ -4610,7 +4631,9 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         private int loadedGeneration = -1;
         private int bottomSpacerHeight;
         private ArrayList<TLGen_Dialog> dialogs = new ArrayList<>();
-        private LongSparseArray<TLGen_Dialog> dialogsMap = new LongSparseArray<>();
+        // Display order lives in dialogs. Inserting recency-ordered IDs into a
+        // sorted sparse array would shift both backing arrays on the opening path.
+        private final MutableLongObjectMap<TLGen_Dialog> dialogsMap = new MutableLongObjectMap<>();
 
         public ShareDialogsAdapter(Context context) {
             this(context, selectedDialogFilterId);
@@ -4627,7 +4650,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         }
 
         private void addDialog(TLGen_Dialog dialog) {
-            if (dialog == null || dialogsMap.indexOfKey(dialog.id) >= 0) {
+            if (dialog == null || dialogsMap.containsKey(dialog.id)) {
                 return;
             }
             dialogs.add(dialog);
@@ -4905,11 +4928,9 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         private ArrayList<Object> searchResult = new ArrayList<>();
         private SearchAdapterHelper searchAdapterHelper;
         private Runnable searchRunnable;
-        private Runnable searchRunnable2;
+        private Runnable storageSearch;
         private String lastSearchText;
-        private int reqId;
-        private int lastReqId;
-        private int lastSearchId;
+        private volatile int lastSearchId;
 
         private int lastGlobalSearchId;
         private int lastLocalSearchId;
@@ -4937,6 +4958,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             searchAdapterHelper.setDelegate(new SearchAdapterHelper.SearchAdapterHelperDelegate() {
                 @Override
                 public void onDataSetChanged(int searchId) {
+                    if (shareClosed) return;
                     lastGlobalSearchId = searchId;
                     if (lastLocalSearchId != searchId) {
                         searchResult.clear();
@@ -4953,19 +4975,20 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
 
                 @Override
                 public boolean canApplySearchResults(int searchId) {
-                    return searchId == lastSearchId;
+                    return !shareClosed && searchId == lastSearchId;
                 }
             });
         }
 
         boolean internalDialogsIsSearching = false;
         private void searchDialogsInternal(final String query, final int searchId) {
-            MessagesStorage.getInstance(currentAccount).getStorageQueue().postRunnable(() -> {
+            MessagesStorage.getInstance(currentAccount).getStorageQueue().postRunnable(storageSearch = () -> {
+                SQLiteCursor cursor = null;
                 try {
+                    if (searchId != lastSearchId) return;
                     String search1 = query.trim().toLowerCase();
                     if (search1.length() == 0) {
-                        lastSearchId = -1;
-                        updateSearchResults(new ArrayList<>(), lastSearchId);
+                        updateSearchResults(new ArrayList<>(), searchId);
                         return;
                     }
                     String search2 = LocaleController.getInstance().getTranslitString(search1);
@@ -4983,8 +5006,9 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                     int resultCount = 0;
 
                     LongSparseArray<DialogSearchResult> dialogsResult = new LongSparseArray<>();
-                    SQLiteCursor cursor = MessagesStorage.getInstance(currentAccount).getDatabase().queryFinalized("SELECT did, date FROM dialogs ORDER BY date DESC LIMIT 400");
+                    cursor = MessagesStorage.getInstance(currentAccount).getDatabase().queryFinalized("SELECT did, date FROM dialogs ORDER BY date DESC LIMIT 400");
                     while (cursor.next()) {
+                        if (searchId != lastSearchId) return;
                         long id = cursor.longValue(0);
                         DialogSearchResult dialogSearchResult = new DialogSearchResult();
                         dialogSearchResult.date = cursor.intValue(1);
@@ -5001,10 +5025,13 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                         }
                     }
                     cursor.dispose();
+                    cursor = null;
+                    if (searchId != lastSearchId) return;
 
                     if (!usersToLoad.isEmpty()) {
                         cursor = MessagesStorage.getInstance(currentAccount).getDatabase().queryFinalized(String.format(Locale.US, "SELECT data, status, name FROM users WHERE uid IN(%s)", TextUtils.join(",", usersToLoad)));
                         while (cursor.next()) {
+                            if (searchId != lastSearchId) return;
                             String name = cursor.stringValue(2);
                             String tName = LocaleController.getInstance().getTranslitString(name);
                             if (name.equals(tName)) {
@@ -5045,11 +5072,14 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                             }
                         }
                         cursor.dispose();
+                        cursor = null;
+                        if (searchId != lastSearchId) return;
                     }
 
                     if (!chatsToLoad.isEmpty()) {
                         cursor = MessagesStorage.getInstance(currentAccount).getDatabase().queryFinalized(String.format(Locale.US, "SELECT data, name FROM chats WHERE uid IN(%s)", TextUtils.join(",", chatsToLoad)));
                         while (cursor.next()) {
+                            if (searchId != lastSearchId) return;
                             String name = cursor.stringValue(1);
                             String tName = LocaleController.getInstance().getTranslitString(name);
                             if (name.equals(tName)) {
@@ -5075,6 +5105,8 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                             }
                         }
                         cursor.dispose();
+                        cursor = null;
+                        if (searchId != lastSearchId) return;
                     }
 
                     ArrayList<Object> searchResults = new ArrayList<>(resultCount);
@@ -5087,6 +5119,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
 
                     cursor = MessagesStorage.getInstance(currentAccount).getDatabase().queryFinalized("SELECT u.data, u.status, u.name, u.uid FROM contacts as c CROSS JOIN users as u ON u.uid = c.uid");
                     while (cursor.next()) {
+                        if (searchId != lastSearchId) return;
                         long uid = cursor.longValue(3);
                         if (dialogsResult.indexOfKey(uid) >= 0) {
                             continue;
@@ -5131,6 +5164,8 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                         }
                     }
                     cursor.dispose();
+                    cursor = null;
+                    if (searchId != lastSearchId) return;
 
                     Collections.sort(searchResults, (lhs, rhs) -> {
                         DialogSearchResult res1 = (DialogSearchResult) lhs;
@@ -5143,18 +5178,21 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                         return 0;
                     });
 
-                    updateSearchResults(searchResults, searchId);
+                    if (searchId == lastSearchId) updateSearchResults(searchResults, searchId);
                 } catch (Exception e) {
                     FileLog.e(e);
+                } finally {
+                    if (cursor != null) cursor.dispose();
                 }
             });
         }
 
         private void updateSearchResults(final ArrayList<Object> result, final int searchId) {
             AndroidUtilities.runOnUIThread(() -> {
-                if (searchId != lastSearchId) {
+                if (shareClosed || searchId != lastSearchId) {
                     return;
                 }
+                storageSearch = null;
                 int oldItemCount = getItemCount();
                 internalDialogsIsSearching = false;
                 lastLocalSearchId = searchId;
@@ -5194,43 +5232,48 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             });
         }
 
+        private void cancelSearch() {
+            ++lastSearchId;
+            if (searchRunnable != null) {
+                AndroidUtilities.cancelRunOnUIThread(searchRunnable);
+                searchRunnable = null;
+            }
+            if (storageSearch != null) {
+                MessagesStorage.getInstance(currentAccount).getStorageQueue().cancelRunnable(storageSearch);
+                storageSearch = null;
+            }
+            // A null query cancels the helper's in-flight requests. Its synchronous
+            // reset notification must not animate a dismissed sheet.
+            if (!shareClosed || searchAdapterHelper.isSearchInProgress()) {
+                searchAdapterHelper.queryServerSearch(null, true, true, true, true, false, 0, false, 0, 0);
+            }
+        }
+
         public void searchDialogs(final String query) {
-            if (query != null && query.equals(lastSearchText)) {
+            if (shareClosed || query != null && query.equals(lastSearchText)) {
                 return;
             }
             lastSearchText = query;
-            if (searchRunnable != null) {
-                Utilities.searchQueue.cancelRunnable(searchRunnable);
-                searchRunnable = null;
-            }
-            if (searchRunnable2 != null) {
-                AndroidUtilities.cancelRunOnUIThread(searchRunnable2);
-                searchRunnable2 = null;
-            }
             searchResult.clear();
             searchAdapterHelper.mergeResults(null);
-            searchAdapterHelper.queryServerSearch(null, true, true, true, true, false, 0, false, 0, 0);
+            cancelSearch();
             notifyDataSetChanged();
             checkCurrentList(true);
 
             if (TextUtils.isEmpty(query)) {
                 topBeforeSwitch = getCurrentTop();
-                lastSearchId = -1;
                 internalDialogsIsSearching = false;
             } else {
                 internalDialogsIsSearching = true;
-                final int searchId = ++lastSearchId;
+                final int searchId = lastSearchId;
                 searchEmptyView.showProgress(true, true);
-                Utilities.searchQueue.postRunnable(searchRunnable = () -> {
+                // Only debounce and dispatch on the UI thread. The database work
+                // stays on its storage queue and publishes only for this generation.
+                AndroidUtilities.runOnUIThread(searchRunnable = () -> {
+                    if (shareClosed || searchId != lastSearchId) return;
                     searchRunnable = null;
                     searchDialogsInternal(query, searchId);
-                    AndroidUtilities.runOnUIThread(searchRunnable2 = () -> {
-                        searchRunnable2 = null;
-                        if (searchId != lastSearchId) {
-                            return;
-                        }
-                        searchAdapterHelper.queryServerSearch(query, true, true, true, true, false, 0, false, 0, searchId);
-                    });
+                    searchAdapterHelper.queryServerSearch(query, true, true, true, true, false, 0, false, 0, searchId);
                 }, 300);
             }
             checkCurrentList(false);
@@ -5969,10 +6012,10 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             return false;
         }
         final int width = sheetBackdropView.getWidth(), height = sheetBackdropView.getHeight();
-        updateSheetGeometry();
         if (!sheetBackdropInvalidated && sheetBackdropWidth == width && sheetBackdropHeight == height) {
             return false;
         }
+        updateSheetGeometry();
         // Keep the capture in the chat's coordinates. Moving the sheet only changes its source offset.
         GlassPositionsArray positions = new GlassPositionsArray();
         positions.add(0, 0, width, height);

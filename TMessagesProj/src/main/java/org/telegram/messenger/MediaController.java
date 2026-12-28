@@ -3234,6 +3234,10 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
         }
     }
 
+    public boolean isCurrentTextureView(TextureView textureView) {
+        return textureView != null && textureView == currentTextureView;
+    }
+
     public void setTextureView(TextureView textureView, AspectRatioFrameLayout aspectRatioFrameLayout, FrameLayout container, boolean set) {
         if (textureView == null) {
             return;
