@@ -47,8 +47,11 @@ import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.method.MetaKeyKeyListener;
 import android.view.ActionMode;
 import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
@@ -787,9 +790,20 @@ public class EditTextBoldCursor extends EditTextEffects {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
+            clearStaleShiftState(event);
             lastTouchX = (int) event.getX();
         }
         return super.onTouchEvent(event);
+    }
+
+    private void clearStaleShiftState(MotionEvent event) {
+        if (!event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) || (event.getMetaState() & KeyEvent.META_SHIFT_ON) != 0) {
+            return;
+        }
+        final Editable text = getText();
+        if (text != null && MetaKeyKeyListener.getMetaState(text, MetaKeyKeyListener.META_SHIFT_ON) != 0) {
+            MetaKeyKeyListener.clearMetaKeyState(text, MetaKeyKeyListener.META_SHIFT_ON);
+        }
     }
 
     public void invalidateForce() {

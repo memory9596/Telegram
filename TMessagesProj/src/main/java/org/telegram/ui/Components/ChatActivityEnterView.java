@@ -8416,7 +8416,7 @@ public class ChatActivityEnterView extends FrameLayout implements
 
         @Override
         public boolean dispatchKeyEvent(KeyEvent event) {
-            if (preventInput) {
+            if (preventInput && event.getAction() != KeyEvent.ACTION_UP) {
                 return false;
             }
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.isCtrlPressed() && !event.isAltPressed() && handleFormattingShortcut(event)) {
