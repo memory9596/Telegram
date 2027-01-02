@@ -92,6 +92,31 @@ public class GlassEngine {
         }
     }
 
+    public void unregisterViewsUnder(@Nullable View root) {
+        if (root == null) {
+            return;
+        }
+        for (int a = viewPositionStates.size() - 1; a >= 0; a--) {
+            if (isInside(viewPositionStates.get(a).view, root) && viewPositionStates.remove(a).visible) {
+                externalCapturePositionInvalidated = true;
+            }
+        }
+    }
+
+    private static boolean isInside(View view, View root) {
+        ViewParent parent = view.getParent();
+        if (view == root) {
+            return true;
+        }
+        while (parent != null) {
+            if (parent == root) {
+                return true;
+            }
+            parent = parent.getParent();
+        }
+        return false;
+    }
+
     private final RectF externalCapturePosition = new RectF();
     private boolean externalCapturePositionInvalidated;
 
@@ -567,6 +592,9 @@ public class GlassEngine {
     private final GlassPositionsArray output = new GlassPositionsArray();
 
     private boolean checkDrawablePositionsIfNeeded() {
+        if (rootView == null) {
+            return false;
+        }
         boolean hasInvalidatedPositionsOrVisibility = false;
 
         final int W = rootView.getWidth();

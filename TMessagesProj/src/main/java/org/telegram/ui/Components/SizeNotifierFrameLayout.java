@@ -753,7 +753,9 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
         super.onAttachedToWindow();
         attached = true;
         if (backgroundDrawable instanceof MotionBackgroundDrawable) {
-            ((MotionBackgroundDrawable) backgroundDrawable).setOnStaticChangedListener(staticChangedListener);
+            MotionBackgroundDrawable motion = (MotionBackgroundDrawable) backgroundDrawable;
+            motion.setOnStaticChangedListener(staticChangedListener);
+            motion.setGiftView(giftView);
             checkLayerType();
         }
         if (backgroundDrawable instanceof ChatBackgroundDrawable) {
@@ -775,7 +777,12 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
         super.onDetachedFromWindow();
         attached = false;
         if (backgroundDrawable instanceof MotionBackgroundDrawable) {
-            ((MotionBackgroundDrawable) backgroundDrawable).setOnStaticChangedListener(null);
+            MotionBackgroundDrawable motion = (MotionBackgroundDrawable) backgroundDrawable;
+            motion.setOnStaticChangedListener(null);
+            motion.clearGiftView(giftView);
+        }
+        if (oldBackgroundDrawable instanceof MotionBackgroundDrawable) {
+            ((MotionBackgroundDrawable) oldBackgroundDrawable).clearGiftView(giftView);
         }
         if (backgroundDrawable instanceof ChatBackgroundDrawable) {
             ((ChatBackgroundDrawable) backgroundDrawable).onDetachedFromWindow(backgroundView);

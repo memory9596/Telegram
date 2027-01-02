@@ -1617,9 +1617,31 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
     }
 
     public int estimateSizeInCache() {
-        final int intrinsicSize = getIntrinsicWidth() * getIntrinsicHeight();
-        final int renderingSize = renderingWidth * renderingHeight;
-        return Math.max(intrinsicSize, renderingSize) * 4 * 3;
+        if (renderingWidth > 0 && renderingHeight > 0) {
+            return (int) Math.min((long) renderingWidth * renderingHeight * 4L * 3L, Integer.MAX_VALUE);
+        }
+        int w = decoderCreated ? (metaData[2] == 90 || metaData[2] == 270 ? metaData[1] : metaData[0]) : 0;
+        int h = decoderCreated ? (metaData[2] == 90 || metaData[2] == 270 ? metaData[0] : metaData[1]) : 0;
+        if ((w <= 0 || h <= 0) && document != null && document.attributes != null) {
+            for (int i = 0; i < document.attributes.size(); i++) {
+                TLRPC.DocumentAttribute attr = document.attributes.get(i);
+                if (attr instanceof TLRPC.TL_documentAttributeImageSize || attr instanceof TLRPC.TL_documentAttributeVideo) {
+                    if (attr.w > 0 && attr.h > 0) {
+                        w = attr.w;
+                        h = attr.h;
+                        break;
+                    }
+                }
+            }
+        }
+        if (w <= 0 || h <= 0) {
+            w = dp(100);
+            h = dp(100);
+        } else {
+            w = (int) (w * scaleFactor);
+            h = (int) (h * scaleFactor);
+        }
+        return (int) Math.min((long) w * h * 4L * 3L, Integer.MAX_VALUE);
     }
 
 

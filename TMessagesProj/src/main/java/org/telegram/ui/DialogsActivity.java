@@ -3010,6 +3010,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (iBlur3SourceGlassFrosted != null) {
             iBlur3SourceGlassFrosted.destroy();
         }
+        searchViewPager = null;
         super.onFragmentDestroy();
         if (observersGroup != null) {
             observersGroup.removeAllObservers();

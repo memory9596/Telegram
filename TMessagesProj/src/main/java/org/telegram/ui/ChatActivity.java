@@ -3785,7 +3785,6 @@ public class ChatActivity extends BaseFragment implements
             glassBackgroundDrawableFactory.setGlassEngine(glassEngine);
             glassBackgroundDrawableFactoryFrosted.setGlassEngine(glassEngine);
             navbarContentDrawableFactory.setGlassEngine(glassEngine);
-            scrimBlur3Factory.setGlassEngine(glassEngine);
         } else {
             glassBackgroundDrawableFactory = parentChatActivity.glassBackgroundDrawableFactory;
             glassBackgroundDrawableFactoryFrosted = parentChatActivity.glassBackgroundDrawableFactoryFrosted;
@@ -17449,7 +17448,7 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
         }
-        if (needVisibleUpdate && videoPlayerContainer != null && canUpdateVideoVisibility()) {
+        if (needVisibleUpdate && videoPlayerContainer != null && !paused && fragmentView.isAttachedToWindow() && canUpdateVideoVisibility()) {
             MessageObject messageObject = MediaController.getInstance().getPlayingMessageObject();
             if (messageObject != null && messageObject.eventId == 0) {
                 if (!foundTextureViewMessage) {
@@ -25243,8 +25242,8 @@ public class ChatActivity extends BaseFragment implements
             }
             sendSecretMessageRead(messageObject, true);
 
-            if ((messageObject.isRoundVideo() || messageObject.isVideo()) && fragmentView != null
-                    && fragmentView.getParent() != null && canBindEmbeddedVideo(messageObject)) {
+            if ((messageObject.isRoundVideo() || messageObject.isVideo()) && !paused && fragmentView != null
+                    && fragmentView.getParent() != null && fragmentView.isAttachedToWindow() && canBindEmbeddedVideo(messageObject)) {
                 if (!messageObject.isVoiceTranscriptionOpen()) {
                     MediaController.getInstance().setTextureView(createTextureView(true), aspectRatioFrameLayout, videoPlayerContainer, true);
                     boolean needScroll = false;
