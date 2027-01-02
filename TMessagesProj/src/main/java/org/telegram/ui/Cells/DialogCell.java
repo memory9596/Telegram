@@ -323,6 +323,9 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
 
     public void setCurrentDialogId(long dialogId) {
         currentDialogId = dialogId;
+        if (dialogId == 0 && customDialog == null) {
+            botVerificationView.setVisibility(View.INVISIBLE);
+        }
     }
 
     public void setIsTransitionSupport(boolean isTransitionSupport) {
@@ -349,6 +352,8 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
         this.visibleOnScreen = visibleOnScreen;
         if (visibleOnScreen) {
             invalidate();
+        } else {
+            botVerificationView.setVisibility(View.INVISIBLE);
         }
     }
 
@@ -673,6 +678,12 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
     private float reactionsMentionsChangeProgress = 1f;
     private StaticLayout countLayout;
     private StaticLayout countOldLayout;
+    private String countAnimationOldText;
+    private String countAnimationNewText;
+    private float[] countAnimationOldX;
+    private float[] countAnimationNewX;
+    private float[] countAnimationStableX;
+    private int countAnimationBaseline;
     private StaticLayout countAnimationStableLayout;
     private StaticLayout countAnimationInLayout;
 
@@ -690,7 +701,10 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
     private boolean drawPremium;
     private final View emojiStatusView;
     private final AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable emojiStatus;
+    private final View botVerificationView;
     private final AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable botVerification;
+    private int botVerificationColor;
+    private boolean botVerificationColorSet;
 
     private int drawScam;
     private static final int DRAW_SCAM_SPAM = 3;
@@ -779,7 +793,17 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
         };
         addView(emojiStatusView);
         emojiStatus = new AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable(emojiStatusView, dp(22));
-        botVerification = new AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable(this, dp(17));
+        botVerificationView = new View(context) {
+            @Override
+            protected void onDraw(@NonNull Canvas canvas) {
+                botVerification.setBounds(0, 0, getWidth(), getHeight());
+                botVerification.draw(canvas);
+            }
+        };
+        botVerificationView.setVisibility(View.INVISIBLE);
+        botVerificationView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(botVerificationView);
+        botVerification = new AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable(botVerificationView, dp(17));
         avatarImage.setAllowLoadingOnAttachedOnly(true);
     }
 
@@ -1052,6 +1076,13 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                 MeasureSpec.makeMeasureSpec(dp(22), MeasureSpec.EXACTLY)
             );
         }
+        if (botVerificationView != null) {
+            // Match the drawable's original bounds even at fractional densities.
+            botVerificationView.measure(
+                MeasureSpec.makeMeasureSpec(dp(19) - dp(2), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(dp(16) - dp(-1), MeasureSpec.EXACTLY)
+            );
+        }
         if (checkBox != null) {
             checkBox.measure(
                 MeasureSpec.makeMeasureSpec(dp(24), MeasureSpec.EXACTLY),
@@ -1117,6 +1148,9 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
         }
         if (emojiStatusView != null) {
             emojiStatusView.layout(0, 0, dp(22), dp(22));
+        }
+        if (botVerificationView != null) {
+            botVerificationView.layout(0, 0, botVerificationView.getMeasuredWidth(), botVerificationView.getMeasuredHeight());
         }
         if (checkBox != null) {
             int paddingStart = dp(messagePaddingStart - (useForceThreeLines || SharedConfig.useThreeLinesLayout ? 29 : 27));
@@ -3585,9 +3619,9 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                 }
 
                 if (!continueUpdate) {
-                    //if (invalidate) {
+                    if (invalidate) {
                         invalidate();
-                   // }
+                    }
                     return requestLayout;
                 }
             }
@@ -3707,6 +3741,11 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                         countOldLayout = null;
                         countAnimationStableLayout = null;
                         countAnimationInLayout = null;
+                        countAnimationOldText = null;
+                        countAnimationNewText = null;
+                        countAnimationOldX = null;
+                        countAnimationNewX = null;
+                        countAnimationStableX = null;
                         invalidate();
                     }
                 });
@@ -3725,22 +3764,25 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                     String newStr = String.format("%d", unreadCount);
 
                     if (oldStr.length() == newStr.length()) {
-                        SpannableStringBuilder oldSpannableStr = new SpannableStringBuilder(oldStr);
-                        SpannableStringBuilder newSpannableStr = new SpannableStringBuilder(newStr);
-                        SpannableStringBuilder stableStr = new SpannableStringBuilder(newStr);
-                        for (int i = 0; i < oldStr.length(); i++) {
-                            if (oldStr.charAt(i) == newStr.charAt(i)) {
-                                oldSpannableStr.setSpan(new EmptyStubSpan(), i, i + 1, 0);
-                                newSpannableStr.setSpan(new EmptyStubSpan(), i, i + 1, 0);
-                            } else {
-                                stableStr.setSpan(new EmptyStubSpan(), i, i + 1, 0);
-                            }
-                        }
-
                         int countOldWidth = Math.max(dp(BADGE_TEXT_MIN_WIDTH), (int) Math.ceil(Theme.dialogs_countTextPaint2.measureText(oldStr)));
-                        countOldLayout = new StaticLayout(oldSpannableStr, Theme.dialogs_countTextPaint2, countOldWidth, Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false);
-                        countAnimationStableLayout = new StaticLayout(stableStr, Theme.dialogs_countTextPaint2, countOldWidth, Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false);
-                        countAnimationInLayout = new StaticLayout(newSpannableStr, Theme.dialogs_countTextPaint2, countOldWidth, Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false);
+                        if (oldUnreadCount > 0 && unreadCount > 0 && currentDialogFolderId == 0 && TextUtils.equals(countLayout.getText(), oldStr) && prepareCountAnimation(oldStr, newStr, countOldWidth)) {
+                            countOldLayout = countLayout;
+                        } else {
+                            SpannableStringBuilder oldSpannableStr = new SpannableStringBuilder(oldStr);
+                            SpannableStringBuilder newSpannableStr = new SpannableStringBuilder(newStr);
+                            SpannableStringBuilder stableStr = new SpannableStringBuilder(newStr);
+                            for (int i = 0; i < oldStr.length(); i++) {
+                                if (oldStr.charAt(i) == newStr.charAt(i)) {
+                                    oldSpannableStr.setSpan(new EmptyStubSpan(), i, i + 1, 0);
+                                    newSpannableStr.setSpan(new EmptyStubSpan(), i, i + 1, 0);
+                                } else {
+                                    stableStr.setSpan(new EmptyStubSpan(), i, i + 1, 0);
+                                }
+                            }
+                            countOldLayout = new StaticLayout(oldSpannableStr, Theme.dialogs_countTextPaint2, countOldWidth, Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false);
+                            countAnimationStableLayout = new StaticLayout(stableStr, Theme.dialogs_countTextPaint2, countOldWidth, Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false);
+                            countAnimationInLayout = new StaticLayout(newSpannableStr, Theme.dialogs_countTextPaint2, countOldWidth, Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false);
+                        }
                     } else {
                         countOldLayout = countLayout;
                     }
@@ -3811,9 +3853,6 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                 countAnimator.cancel();
             }
         }
-       // if (invalidate) {
-            invalidate();
-       // }
         if (isForumCell() != oldIsForumCell) {
             requestLayout = true;
         }
@@ -3823,6 +3862,9 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             } else {
                 updateLayout = true;
             }
+        }
+        if (invalidate || rebuildLayout) {
+            invalidate();
         }
         updatePremiumBlocked(animated);
         return requestLayout;
@@ -3880,9 +3922,11 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
     @Override
     protected void onDraw(Canvas canvas) {
         if (currentDialogId == 0 && customDialog == null) {
+            botVerificationView.setVisibility(View.INVISIBLE);
             return;
         }
         if (!visibleOnScreen) {
+            botVerificationView.setVisibility(View.INVISIBLE);
             return;
         }
 
@@ -3896,11 +3940,13 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             canvas.restore();
 
             emojiStatusView.setVisibility(View.INVISIBLE);
+            botVerificationView.setVisibility(View.INVISIBLE);
             return;
         }
 
         float gtx = 0, gty = 0;
         boolean emojiStatusVisible = false;
+        boolean botVerificationVisible = false;
 
         final boolean clipArchive = drawArchive && (currentDialogFolderId != 0 || isTopic && forumTopic != null && forumTopic.id == 1) && archivedChatsDrawable != null && translationX == 0.0f && parentFragment != null && parentFragment.hasHiddenArchive()
             && (parentFragment.rightSlidingDialogContainer == null || !parentFragment.rightSlidingDialogContainer.hasFragment());
@@ -4514,14 +4560,35 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                     y -= dp(9);
                 }
                 if (botVerification != null) {
-                    botVerification.setBounds(
-                        nameLeft - dp(17 + 2),
-                        y + dp(-1),
-                        nameLeft - dp(2),
-                        y + dp(17 - 1)
-                    );
-                    botVerification.setColor(Theme.getColor(Theme.key_chats_verifiedBackground, resourcesProvider));
-                    botVerification.draw(canvas);
+                    final int color = Theme.getColor(Theme.key_chats_verifiedBackground, resourcesProvider);
+                    botVerification.setColor(color);
+                    if (!botVerificationColorSet || botVerificationColor != color) {
+                        botVerificationColorSet = true;
+                        botVerificationColor = color;
+                        botVerificationView.invalidate();
+                    }
+                    final boolean drawInline = !botVerification.isStable() || rightFragmentOpenedProgress > 0 || clipArchive ||
+                        clipProgress != 0 || translationX != 0 ||
+                        cornerProgress != 0 || collapseOffset != 0 || drawArchive;
+                    if (drawInline) {
+                        // The row owns clipping and transforms in these manual drawing paths.
+                        botVerification.setParentView(this);
+                        botVerification.setBounds(
+                            nameLeft - dp(17 + 2),
+                            y + dp(-1),
+                            nameLeft - dp(2),
+                            y + dp(17 - 1)
+                        );
+                        botVerification.draw(canvas);
+                    } else {
+                        botVerification.setParentView(botVerificationView);
+                        if (botVerificationView.getVisibility() != View.VISIBLE) {
+                            botVerificationView.invalidate();
+                        }
+                        botVerificationView.setTranslationX(gtx + nameLeft - dp(17 + 2));
+                        botVerificationView.setTranslationY(gty + y + dp(-1));
+                        botVerificationVisible = true;
+                    }
                 }
             }
             boolean drawMuted = drawUnmute || dialogMuted || isHiddenInCommunity;
@@ -5042,6 +5109,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
         }
 
         emojiStatusView.setVisibility(emojiStatusVisible ? View.VISIBLE : View.INVISIBLE);
+        botVerificationView.setVisibility(botVerificationVisible ? View.VISIBLE : View.INVISIBLE);
 
         if (needInvalidate) {
             invalidate();
@@ -5479,7 +5547,12 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                         canvas.drawRoundRect(rect, dp(11.5f), dp(11.5f), counterPaintOutline);
                     }
                 }
-                if (countAnimationStableLayout != null) {
+                final boolean drawCountCharacters = countAnimationNewText != null;
+                final float countTextLeft = countLeft + dpf2(BADGE_TEXT_PADDING);
+                final float countTextBaseline = countTop + dpf2(3f) + countAnimationBaseline;
+                if (drawCountCharacters) {
+                    drawCountCharacters(canvas, countAnimationNewText, countAnimationStableX, false, countTextLeft, countTextBaseline);
+                } else if (countAnimationStableLayout != null) {
                     canvas.save();
                     canvas.translate(countLeft + dpf2(BADGE_TEXT_PADDING),  countTop + dpf2(3f));
                     countAnimationStableLayout.draw(canvas);
@@ -5488,7 +5561,9 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
 
                 int textAlpha = Theme.dialogs_countTextPaint2.getAlpha();
                 Theme.dialogs_countTextPaint2.setAlpha((int) (textAlpha * progressHalf));
-                if (countAnimationInLayout != null) {
+                if (drawCountCharacters) {
+                    drawCountCharacters(canvas, countAnimationNewText, countAnimationNewX, true, countTextLeft, countTextBaseline + (countAnimationIncrement ? dp(BADGE_GAP) : -dp(BADGE_GAP)) * (1f - progressHalf));
+                } else if (countAnimationInLayout != null) {
                     canvas.save();
                     canvas.translate(countLeft + dpf2(BADGE_TEXT_PADDING),  (countAnimationIncrement ? dp(BADGE_GAP) : -dp(BADGE_GAP)) * (1f - progressHalf) + countTop + dpf2(3f));
                     countAnimationInLayout.draw(canvas);
@@ -5500,7 +5575,10 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                     canvas.restore();
                 }
 
-                if (countOldLayout != null) {
+                if (drawCountCharacters) {
+                    Theme.dialogs_countTextPaint2.setAlpha((int) (textAlpha * (1f - progressHalf)));
+                    drawCountCharacters(canvas, countAnimationOldText, countAnimationOldX, true, countTextLeft, countTextBaseline + (countAnimationIncrement ? -dp(BADGE_GAP) : dp(BADGE_GAP)) * progressHalf);
+                } else if (countOldLayout != null) {
                     Theme.dialogs_countTextPaint2.setAlpha((int) (textAlpha * (1f - progressHalf)));
                     canvas.save();
                     canvas.translate(countLeft + dpf2(BADGE_TEXT_PADDING), (countAnimationIncrement ? -dp(BADGE_GAP) : dp(BADGE_GAP)) * progressHalf + countTop + dpf2(3f));
@@ -5512,6 +5590,71 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             }
             if (restoreCountTextPaint) {
                 Theme.dialogs_countTextPaint2.setColor(Theme.getColor(Theme.key_chats_unreadCounterText));
+            }
+        }
+    }
+
+    private boolean prepareCountAnimation(String oldText, String newText, int layoutWidth) {
+        final float[] oldWidths = getCountCharWidths(oldText);
+        final float[] newWidths = getCountCharWidths(newText);
+        if (oldWidths == null || newWidths == null || countLayout.getLineCount() != 1) {
+            return false;
+        }
+        final float[] oldX = getCountCharOffsets(oldText, newText, oldWidths, layoutWidth, true);
+        final float[] newX = getCountCharOffsets(newText, oldText, newWidths, layoutWidth, true);
+        final float[] stableX = getCountCharOffsets(newText, oldText, newWidths, layoutWidth, false);
+        if (oldX == null || newX == null || stableX == null) {
+            return false;
+        }
+        countAnimationOldText = oldText;
+        countAnimationNewText = newText;
+        countAnimationOldX = oldX;
+        countAnimationNewX = newX;
+        countAnimationStableX = stableX;
+        countAnimationBaseline = countLayout.getLineBaseline(0);
+        return true;
+    }
+
+    private float[] getCountCharWidths(String text) {
+        final float[] widths = new float[text.length()];
+        float width = 0;
+        for (int i = 0; i < widths.length; i++) {
+            // Keep the layout fallback for localized or context-shaped digits.
+            if (text.charAt(i) < '0' || text.charAt(i) > '9') {
+                return null;
+            }
+            widths[i] = Theme.dialogs_countTextPaint2.measureText(text, i, i + 1);
+            width += widths[i];
+            if (Math.abs(width - Theme.dialogs_countTextPaint2.measureText(text, 0, i + 1)) > .001f) {
+                return null;
+            }
+        }
+        return widths;
+    }
+
+    private float[] getCountCharOffsets(String text, String otherText, float[] widths, int layoutWidth, boolean changing) {
+        final float[] offsets = new float[text.length()];
+        float width = 0;
+        for (int i = 0; i < offsets.length; i++) {
+            offsets[i] = width;
+            final boolean draw = (text.charAt(i) != otherText.charAt(i)) == changing;
+            // EmptyStubSpan truncates hidden glyph advances; preserve its centering.
+            width += draw ? widths[i] : (int) widths[i];
+        }
+        if (width > layoutWidth) {
+            return null;
+        }
+        final int left = (layoutWidth - (((int) width) & ~1)) >> 1;
+        for (int i = 0; i < offsets.length; i++) {
+            offsets[i] += left;
+        }
+        return offsets;
+    }
+
+    private void drawCountCharacters(Canvas canvas, String text, float[] offsets, boolean changing, float left, float baseline) {
+        for (int i = 0; i < text.length(); i++) {
+            if ((countAnimationOldText.charAt(i) != countAnimationNewText.charAt(i)) == changing) {
+                canvas.drawText(text, i, i + 1, left + offsets[i], baseline, Theme.dialogs_countTextPaint2);
             }
         }
     }
