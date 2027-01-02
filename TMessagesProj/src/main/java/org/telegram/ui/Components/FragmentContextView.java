@@ -1532,6 +1532,14 @@ public class FragmentContextView extends FrameLayout implements NotificationCent
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (hasWindowFocus && currentStyle == STYLE_AUDIO_PLAYER && isShown()) {
+            invalidate();
+        }
+    }
+
+    @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         super.onMeasure(widthMeasureSpec, AndroidUtilities.dp2(getStyleHeight()));
     }
@@ -1621,7 +1629,7 @@ public class FragmentContextView extends FrameLayout implements NotificationCent
             }
             avatars.invalidate();
         } else if (id == NotificationCenter.messagePlayingProgressDidChanged) {
-            if (currentStyle == STYLE_AUDIO_PLAYER) {
+            if (currentStyle == STYLE_AUDIO_PLAYER && isShown() && hasWindowFocus()) {
                 invalidate();
             }
         }

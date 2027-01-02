@@ -21,6 +21,7 @@ import android.graphics.RectF;
 import android.graphics.Region;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.os.Looper;
 import android.text.Layout;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -312,7 +313,7 @@ public class SpoilerEffect extends Drawable {
         shaderPaint.setColorFilter(colorFilter);
 
         canvas.drawRect(bounds, shaderPaint);
-        if (LiteMode.isEnabled(LiteMode.FLAG_CHAT_SPOILER)) {
+        if (LiteMode.isEnabled(LiteMode.FLAG_CHAT_SPOILER) && Looper.myLooper() == Looper.getMainLooper()) {
             Choreographer60FpsContent.getInstance().postInvalidateDrawable(this);
             SpoilerEffectBitmapFactory.getInstance().checkUpdate();
         }
